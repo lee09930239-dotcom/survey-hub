@@ -4,7 +4,7 @@
  *   選填：NOTION_DB（問卷資料庫 ID）、GEMINI_MODEL、DATA_FOLDER（自動建立）
  * 資料：Google Drive「問卷工具資料」資料夾（每份問卷一個 JSON＋客戶原始檔）
  */
-const SERVER_VER = '2026-12-02a';
+const SERVER_VER = '2026-12-02b';
 const DEFAULT_NOTION_DB = '429b79df8eac8166a6f5c0fc4910d680';
 const DEPTS = { safety: '安全衛生', finance: '財務', hr: '人事・勞務', quality: '品質', construction: '施工・實績', general: '公司概要・總務', csr: '倫理・CSR・資安', other: '其他' };
 const DEPT_TO_NOTION = { safety: '安全衛生', finance: '財務', hr: '公司概要', quality: '品質', construction: '實績・分包', general: '公司概要', csr: '倫理・CSR', other: '手續・其他' };
@@ -280,7 +280,9 @@ function confirm_(p) {
 function geminiKeys_() {
   const pr = PropertiesService.getScriptProperties().getProperties(), out = [];
   Object.keys(pr).filter(k => /GEMINI/i.test(k) && !/MODEL/i.test(k)).sort().forEach(k => {
-    (String(pr[k]).match(/AIza[0-9A-Za-z_\-]{20,}/g) || []).forEach(x => { if (out.indexOf(x) < 0) out.push(x); });
+    const raw = String(pr[k] || '').trim();
+    const found = raw.match(/AIza[0-9A-Za-z_\-]{20,}/g) || raw.split(/[\s,;，、]+/).map(x => x.replace(/^["'「]+|["'」]+$/g, '')).filter(x => x.length >= 20);
+    found.forEach(x => { if (out.indexOf(x) < 0) out.push(x); });
   });
   return out;
 }

@@ -18,7 +18,7 @@
 <div class="toast hide" id="toast"></div>
 <script>
 'use strict';
-const WEB_VER = '2026-12-02b';
+const WEB_VER = '2026-12-02c';
 const PAGES = location.href.replace(/[#?].*$/, '').replace(/[^/]*$/, '');
 const DEPTS = { safety: '安全衛生', finance: '財務', hr: '人事・勞務', quality: '品質', construction: '施工・實績', general: '公司概要・總務', csr: '倫理・CSR・資安', other: '其他' };
 const TYPES = { number: '數字', yesno: '有／無', date: '日期', text: '文字', doc: '提交文件' };
@@ -263,14 +263,17 @@ function renderSurvey() {
   if (!CUR) return;
   const L = live(), by = {};
   L.forEach(i => { const d = by[i.dept] = by[i.dept] || { t: 0, r: 0 }; d.t++; if (i.reply) d.r++; });
-  const nNeed = L.filter(i => i.need).length, nPre = L.filter(i => i.pre && i.pre.v).length, nRep = L.filter(i => i.reply).length, nDone = L.filter(i => i.notionDone).length, nFlag = L.filter(i => i.ai && i.ai.flag).length;
-  const shown = L.filter(i => FILTER === 'all' || i.dept === FILTER || (FILTER === 'wait' && !i.reply && i.need) || (FILTER === 'rep' && i.reply && !i.notionDone) || (FILTER === 'flag' && i.ai && i.ai.flag));
+  const nSure = L.filter(i => i.pre && i.pre.v && i.pre.sure !== false).length, nUnsure = L.filter(i => i.pre && i.pre.v && i.pre.sure === false).length, nBlank = L.filter(i => !(i.pre && i.pre.v)).length, nRep = L.filter(i => i.reply).length, nDone = L.filter(i => i.notionDone).length, nFlag = L.filter(i => i.ai && i.ai.flag).length;
+  const shown = L.filter(i => FILTER === 'all' || i.dept === FILTER || (FILTER === 'pre' && i.pre && i.pre.v) || (FILTER === 'blank' && !(i.pre && i.pre.v)) || (FILTER === 'wait' && !i.reply && i.need) || (FILTER === 'rep' && i.reply && !i.notionDone) || (FILTER === 'flag' && i.ai && i.ai.flag));
   const depts = Object.keys(DEPTS).filter(d => by[d]);
   let html = head(CUR.name || '問卷', true) + `<div class="muted">${esc(CUR.customer || '')}${CUR.deadline ? '・截止 ' + esc(CUR.deadline) : ''}</div>
   <div class="card sum">
-   <div>📋 題目 <b>${L.length}</b>（預填 ${nPre}・需要回答 <span class="${nNeed ? 'bad' : ''}">${nNeed}</span>）</div>
-   <div>📨 部門回覆 <b>${nRep}</b> / ${L.length}${nFlag ? `　<span class="warn">⚠ 要注意 ${nFlag}</span>` : ''}</div>
-   <div>✅ 已寫入 Notion <b>${nDone}</b> / ${L.length}</div>
+   <div>📋 全部 <b>${L.length}</b> 題</div>
+   ${CUR.prefilled ? `<div>📚 Notion 已預填 <b class="ok">${nSure}</b> 題（部門只要確認）</div>
+   ${nUnsure ? `<div>🟡 有預填但資料庫未定案 <b class="warn">${nUnsure}</b> 題（要確認）</div>` : ''}
+   <div>✍️ 沒有資料、要部門回答 <b class="${nBlank ? 'bad' : ''}">${nBlank}</b> 題</div>` : '<div class="muted">還沒用 Notion 預填</div>'}
+   ${nRep ? `<div>📨 部門已回覆 <b>${nRep}</b> 題${nFlag ? `　<span class="warn">⚠ 要注意 ${nFlag}</span>` : ''}</div>` : ''}
+   ${nDone ? `<div>✅ 已寫入 Notion <b>${nDone}</b> 題</div>` : ''}
    <div class="muted">${depts.map(d => `${DEPTS[d]} ${by[d].r}/${by[d].t}`).join('　')}</div></div>
   <div class="card"><div class="row">
    <button onclick="doPrefill()">🔎 ${CUR.prefilled ? '重新' : ''}Notion 預填</button>
@@ -280,7 +283,7 @@ function renderSurvey() {
    <button onclick="exportXlsx()">📊 匯出 Excel</button>
    <button onclick="poll()">🔄</button></div>
    <div id="links" class="${SHOW_LINKS ? '' : 'hide'}" style="margin-top:10px">${linksHtml(depts, by)}</div></div>
-  <div class="row" style="margin:4px 0">${[['all', '全部 ' + L.length]].concat(depts.map(d => [d, DEPTS[d] + ' ' + by[d].t]), [['wait', '未回覆的必填'], ['rep', '待確認'], ['flag', '⚠ 要注意']])
+  <div class="row" style="margin:4px 0">${[['all', '全部 ' + L.length]].concat(depts.map(d => [d, DEPTS[d] + ' ' + by[d].t]), [['pre', '📚 已預填'], ['blank', '✍️ 要回答'], ['wait', '未回覆的必填'], ['rep', '待確認'], ['flag', '⚠ 要注意']])
     .map(([k, t]) => `<span class="chip ${FILTER === k ? 'on' : ''}" onclick="FILTER='${k}';renderSurvey()">${esc(t)}</span>`).join('')}
    <label class="muted" style="margin-left:auto;display:flex;gap:6px;align-items:center"><input type="checkbox" ${L.length && L.every(i => FINALS['c_' + i.k]) ? 'checked' : ''} onchange="checkAll(this.checked)">全部勾確認</label></div>`;
   let lastD = '', lastS = '';
@@ -352,7 +355,7 @@ function addItem() {
 function editMeta() { const n = prompt('問卷名稱', CUR.name); if (n == null) return; const d = prompt('回覆期限（YYYY-MM-DD）', CUR.deadline || ''); run('儲存', async () => { CUR = (await api('save', { survey: { id: CUR.id, name: n, deadline: d || '' } })).survey; }); }
 function closeSurvey() { CUR.closed = !CUR.closed; run('儲存', async () => { CUR = (await api('save', { survey: { id: CUR.id, closed: CUR.closed } })).survey; }); }
 function delSurvey() { if (!confirm('刪除整份問卷？（Drive 上的檔案會移到垃圾桶）')) return; run('刪除', async () => { await api('del', { id: CUR.id }); location.hash = ''; }); }
-function doPrefill() { run('Notion 預填中（約 1 分鐘）', async () => { await saveItems(); CUR = (await api('prefill', { id: CUR.id })).survey; toast('預填完成：' + live().filter(i => i.pre && i.pre.v).length + ' 題有答案'); }); }
+function doPrefill() { run('Notion 預填中（約 1 分鐘）', async () => { await saveItems(); CUR = (await api('prefill', { id: CUR.id })).survey; const L = live(), a = L.filter(i => i.pre && i.pre.v && i.pre.sure !== false).length, b = L.filter(i => i.pre && i.pre.v && i.pre.sure === false).length; toast(`預填完成：${a} 題已填、${b} 題要確認、${L.length - a - b} 題要部門回答`, 8000); }); }
 function doNormalize() { run('AI 整理回覆中', async () => { const j = await api('normalize', { id: CUR.id }); CUR = j.survey; live().forEach(i => { if (i.ai && FINALS[i.k] != null && !FINALS['c_' + i.k]) delete FINALS[i.k]; }); LS.set(dirtyKey(), FINALS); toast('AI 整理了 ' + j.n + ' 題'); }); }
 function doConfirm() {
   const ks = live().filter(i => FINALS['c_' + i.k]);

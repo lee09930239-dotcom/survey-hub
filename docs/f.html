@@ -14,7 +14,7 @@
 <div class="toast hide" id="toast"></div>
 <script>
 'use strict';
-const WEB_VER = '2026-12-02b';
+const WEB_VER = '2026-12-02c';
 const PAGES = location.href.replace(/[#?].*$/, '').replace(/[^/]*$/, '');
 const Q = new URLSearchParams(location.search), S = Q.get('s'), D = Q.get('d'), T = Q.get('t');
 const $ = s => document.querySelector(s);
@@ -46,26 +46,30 @@ function inputFor(i) {
   if (i.type === 'doc') return `<textarea ${on} placeholder="資料名・提出方法（例：HSE方針 2.0版、Boxにあり）／文件名稱與提供方式">${v}</textarea>`;
   return `<textarea ${on}>${v}</textarea>`;
 }
+function itemCard(i) {
+  const a = A.a[i.k] || {};
+  return `<div class="item" id="q_${i.k}"><div><span class="qno">${esc(i.no)}</span><span class="qt">${esc(i.title)}</span>${required(i) ? '<span class="tag need">必須</span>' : (i.need ? '<span class="tag warn">要確認</span>' : '')}</div>
+     ${i.zh && i.zh !== i.title ? `<div class="muted">${esc(i.zh)}</div>` : ''}${i.detail ? `<div class="muted">${esc(i.detail)}</div>` : ''}
+     ${i.pre ? `<div class="box pre">${esc(i.pre)}</div>
+       <label class="f">修正点／修改點（なければ空欄／沒有就留空）</label><textarea oninput="setA('${i.k}','change',this.value)">${esc(a.change || '')}</textarea>`
+      : `<div style="margin-top:8px">${inputFor(i)}</div>`}
+     <label class="f">備考／備註（任意）</label><input type="text" value="${esc(a.note || '')}" oninput="setA('${i.k}','note',this.value)"></div>`;
+}
+function group(list) {
+  let h = '', last = '';
+  list.forEach(i => { if ((i.sec || '') !== last) { last = i.sec || ''; if (last) h += `<h3>${esc(last)}</h3>`; } h += itemCard(i); });
+  return h;
+}
 function render() {
   document.title = F.dn + ' 確認表';
-  const req = F.items.filter(required).length, pre = F.items.length - req;
+  const need = F.items.filter(required), pre = F.items.filter(i => !required(i));
   let h = `<div class="top"><h1>${esc(F.dn)} 確認表</h1><span class="ver">${WEB_VER}</span></div>
-  <div class="card sum"><div>📄 ${esc(F.name)}${F.customer ? '（' + esc(F.customer) + '）' : ''}</div>
-   <div>全 <b>${F.items.length}</b> 項：必須 <b class="bad">${req}</b>・確認のみ ${pre}</div>
-   ${F.deadline ? `<div>⏰ 期限 <b>${esc(F.deadline)}</b></div>` : ''}
-   <div class="muted">・<b>回答済み</b>の項目は内容を確認し、変更があるときだけ「修正点」に書いてください（なければ空欄でOK）<br>・<b>必須</b>の項目は回答をお願いします。日本語・中文どちらでも可<br>・已有答案的只要確認，有變動才寫「修改點」；必填的請回答，中日文都可以</div>
+  <div class="card sum"><div>📄 ${esc(F.name)}${F.customer ? '（' + esc(F.customer) + '）' : ''}${F.deadline ? '　⏰ ' + esc(F.deadline) : ''}</div>
+   <div>① 確認のみ／只要確認 <b>${pre.length}</b>　② 必須回答／必填 <b class="bad">${need.length}</b></div>
+   <div class="muted">日本語・中文どちらでも可／中日文都可以</div>
    <label class="f">記入者／填寫人</label><input type="text" id="by" value="${esc(A.by)}" oninput="A.by=this.value;save()" placeholder="氏名／姓名"></div>`;
-  let last = '';
-  F.items.forEach(i => {
-    if ((i.sec || '') !== last) { last = i.sec || ''; if (last) h += `<h3>${esc(last)}</h3>`; }
-    const a = A.a[i.k] || {};
-    h += `<div class="item" id="q_${i.k}"><div><span class="qno">${esc(i.no)}</span><span class="qt">${esc(i.title)}</span>${required(i) ? '<span class="tag need">必須</span>' : '<span class="tag">確認</span>'}</div>
-     ${i.zh && i.zh !== i.title ? `<div class="muted">${esc(i.zh)}</div>` : ''}${i.detail ? `<div class="muted">${esc(i.detail)}</div>` : ''}
-     ${i.pre ? `<div class="box pre">現在の回答／目前答案：<br>${esc(i.pre)}</div>
-       <label class="f">修正点（変更がなければ空欄）／修改點（沒有就留空）</label><textarea oninput="setA('${i.k}','change',this.value)" placeholder="例：2026年分を追加、人数は20名に">${esc(a.change || '')}</textarea>`
-      : `<div style="margin-top:8px">${inputFor(i)}</div>`}
-     <label class="f">備考／備註（任意）</label><input type="text" value="${esc(a.note || '')}" oninput="setA('${i.k}','note',this.value)" placeholder="例：新しい資料あり／有新版資料"></div>`;
-  });
+  if (pre.length) h += `<div class="sect s1"><h2>① 回答済み・確認のみ（${pre.length}）</h2><div class="muted">已有答案，請確認。有變動才寫「修改點」，沒有就留空。</div></div>` + group(pre);
+  if (need.length) h += `<div class="sect s2"><h2>② 必須回答（${need.length}）</h2><div class="muted">還沒有答案，請每一題都回答。</div></div>` + group(need);
   h += '<div id="done"></div>';
   $('#app').innerHTML = h;
   $('#bar').classList.remove('hide'); bar();

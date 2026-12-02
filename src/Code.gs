@@ -1,0 +1,329 @@
+/**
+ * 問卷工具 survey-hub — 伺服器程式（由 gas/Loader.gs 從 GitHub 載入，不用貼）
+ * 指令碼屬性：ADMIN_KEY（後台密碼）、GEMINI_API_KEY、NOTION_KEY
+ *   選填：NOTION_DB（問卷資料庫 ID）、GEMINI_MODEL、DATA_FOLDER（自動建立）
+ * 資料：Google Drive「問卷工具資料」資料夾（每份問卷一個 JSON＋客戶原始檔）
+ */
+const SERVER_VER = '2026-12-02a';
+const DEFAULT_NOTION_DB = '429b79df8eac8166a6f5c0fc4910d680';
+const DEPTS = { safety: '安全衛生', finance: '財務', hr: '人事・勞務', quality: '品質', construction: '施工・實績', general: '公司概要・總務', csr: '倫理・CSR・資安', other: '其他' };
+const DEPT_TO_NOTION = { safety: '安全衛生', finance: '財務', hr: '公司概要', quality: '品質', construction: '實績・分包', general: '公司概要', csr: '倫理・CSR', other: '手續・其他' };
+
+/* ---------- 入口 ---------- */
+function doPost(e) {
+  let p = {};
+  try { p = JSON.parse(e.postData.contents); } catch (x) { return out_({ ok: false, error: '格式不對' }); }
+  try {
+    const pub = { form: form_, submit: submit_ };
+    if (pub[p.action]) return out_(pub[p.action](p));
+    if (!prop_('ADMIN_KEY') || p.key !== prop_('ADMIN_KEY')) return out_({ ok: false, error: '密碼不對', auth: false });
+    const adm = { ping: ping_, list: list_, get: get_, save: save_, del: del_, uploadOrig: uploadOrig_, getOrig: getOrig_,
+      extract: extract_, prefill: prefill_, normalize: normalize_, confirm: confirm_ };
+    if (!adm[p.action]) return out_({ ok: false, error: '沒有這個功能：' + p.action });
+    return out_(adm[p.action](p));
+  } catch (err) {
+    return out_({ ok: false, error: String(err && err.message || err) });
+  }
+}
+function setup() { folder_(); console.log('OK 資料夾：' + folder_().getUrl() + '\n' + JSON.stringify(ping_({}))); }
+function out_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
+function prop_(k, d) { const v = PropertiesService.getScriptProperties().getProperty(k); return v == null || v === '' ? (d == null ? '' : d) : v; }
+function rid_(n) { return Utilities.getUuid().replace(/-/g, '').slice(0, n || 10); }
+function now_() { return new Date().toISOString(); }
+
+/* ---------- 資料存放（Drive） ---------- */
+function folder_() {
+  const id = prop_('DATA_FOLDER');
+  if (id) { try { return DriveApp.getFolderById(id); } catch (e) {} }
+  const f = DriveApp.createFolder('問卷工具資料');
+  PropertiesService.getScriptProperties().setProperty('DATA_FOLDER', f.getId());
+  return f;
+}
+function sFile_(id) { const it = folder_().getFilesByName('survey_' + id + '.json'); return it.hasNext() ? it.next() : null; }
+function load_(id) { const f = sFile_(String(id || '')); if (!f) throw new Error('找不到這份問卷'); return JSON.parse(f.getBlob().getDataAsString('UTF-8')); }
+function store_(s) {
+  s.updated = now_();
+  const f = sFile_(s.id), txt = JSON.stringify(s);
+  if (f) f.setContent(txt); else folder_().createFile('survey_' + s.id + '.json', txt, 'application/json');
+  return s;
+}
+function withLock_(fn) { const l = LockService.getScriptLock(); l.waitLock(20000); try { return fn(); } finally { l.releaseLock(); } }
+function summary_(s) {
+  const it = s.items.filter(i => !i.off), by = {};
+  it.forEach(i => { const d = by[i.dept] = by[i.dept] || { t: 0, r: 0, need: 0 }; d.t++; if (i.reply) d.r++; if (i.need) d.need++; });
+  return { id: s.id, name: s.name, customer: s.customer, deadline: s.deadline, updated: s.updated, total: it.length,
+    replied: it.filter(i => i.reply).length, confirmed: it.filter(i => i.notionDone).length, need: it.filter(i => i.need).length, by: by };
+}
+
+/* ---------- 後台 ---------- */
+function ping_() {
+  let notion = '未設定 NOTION_KEY';
+  if (prop_('NOTION_KEY')) { try { notion = '可讀取，資料庫 ' + notionRows_().length + ' 題'; } catch (e) { notion = '連不上：' + e.message; } }
+  return { ok: true, ver: SERVER_VER, gemini: geminiKeys_().length ? '已設定' : '未設定 GEMINI_API_KEY', notion: notion, folder: folder_().getUrl() };
+}
+function list_() {
+  const out = [], it = folder_().getFiles();
+  while (it.hasNext()) { const f = it.next(); if (/^survey_.+\.json$/.test(f.getName())) { try { out.push(summary_(JSON.parse(f.getBlob().getDataAsString('UTF-8')))); } catch (e) {} } }
+  out.sort((a, b) => String(b.updated).localeCompare(String(a.updated)));
+  return { ok: true, list: out, ver: SERVER_VER };
+}
+function get_(p) {
+  const s = load_(p.id);
+  if (p.rev && p.rev === s.updated) return { ok: true, same: true };
+  return { ok: true, survey: s };
+}
+// 新增或更新（題目清單、預填答案、最終答案）。部門的回覆以伺服器上的為準，不會被蓋掉
+function save_(p) {
+  return withLock_(() => {
+    const n = p.survey || {};
+    let s;
+    if (!n.id) s = { id: rid_(8), created: now_(), tokens: {}, files: [], items: [] };
+    else s = load_(n.id);
+    ['name', 'customer', 'deadline', 'files', 'closed'].forEach(k => { if (n[k] !== undefined) s[k] = n[k]; });
+    if (Array.isArray(n.items)) {
+      const old = {}; s.items.forEach(i => old[i.k] = i);
+      s.items = n.items.map(i => {
+        const o = old[i.k] || {};
+        return Object.assign({}, i, { k: i.k || rid_(8), reply: o.reply || null, replies: o.replies || [], notionDone: i.notionDone || o.notionDone || '' });
+      });
+    }
+    Object.keys(DEPTS).forEach(d => { if (!s.tokens[d]) s.tokens[d] = rid_(16); });
+    return { ok: true, survey: store_(s) };
+  });
+}
+function del_(p) { const f = sFile_(p.id); if (f) f.setTrashed(true); return { ok: true }; }
+function uploadOrig_(p) {
+  const blob = Utilities.newBlob(Utilities.base64Decode(p.b64), p.mime || 'application/octet-stream', 'orig_' + p.id + '_' + p.name);
+  const f = folder_().createFile(blob);
+  return { ok: true, fileId: f.getId() };
+}
+function getOrig_(p) { return { ok: true, b64: Utilities.base64Encode(DriveApp.getFileById(p.fileId).getBlob().getBytes()) }; }
+
+/* ---------- 部門填寫（免登入，靠連結裡的 token） ---------- */
+function checkTok_(s, p) { if (!p.d || !s.tokens || s.tokens[p.d] !== p.t) throw new Error('連結不對或已失效，請向負責人重新索取'); }
+function form_(p) {
+  const s = load_(p.s); checkTok_(s, p);
+  if (s.closed) return { ok: false, error: '這份問卷已結束收件' };
+  const items = s.items.filter(i => !i.off && i.dept === p.d).map(i => ({ k: i.k, no: i.no, sec: i.sec, title: i.title, zh: i.zh, detail: i.detail, type: i.type,
+    pre: i.pre && i.pre.v || '', need: !!i.need, reply: i.reply ? { v: i.reply.v, change: i.reply.change, note: i.reply.note } : null }));
+  return { ok: true, name: s.name, customer: s.customer, deadline: s.deadline, dept: p.d, dn: DEPTS[p.d] || p.d, items: items, by: (s.lastBy || {})[p.d] || '' };
+}
+function submit_(p) {
+  return withLock_(() => {
+    const s = load_(p.s); checkTok_(s, p);
+    if (s.closed) return { ok: false, error: '這份問卷已結束收件' };
+    const by = String(p.by || '').slice(0, 40), at = now_(), map = {};
+    (p.answers || []).forEach(a => map[a.k] = a);
+    let n = 0;
+    s.items.forEach(i => {
+      const a = map[i.k]; if (!a || i.dept !== p.d) return;
+      const r = { v: String(a.v || '').slice(0, 3000), change: String(a.change || '').slice(0, 3000), note: String(a.note || '').slice(0, 1000), by: by, at: at };
+      if (!r.v && !r.change && !r.note && !i.reply) return;
+      i.replies = (i.replies || []).concat([r]).slice(-5);
+      i.reply = r; i.ai = null; n++;
+    });
+    s.lastBy = s.lastBy || {}; s.lastBy[p.d] = by;
+    store_(s);
+    return { ok: true, saved: n };
+  });
+}
+
+/* ---------- AI：讀需求 ---------- */
+function extract_(p) {
+  const prompt = `你是日本半導體廠務工程公司（協力廠商）的業務助理。客戶寄來資格審查／調查問卷的文件，請找出「客戶要求我們回答或提供的每一個項目」。
+規則：
+- 一個要回答的格子或要提交的文件＝一個項目。說明文字、範例、表頭不算。
+- no：客戶的編號（例 1-2、No.5、Q3、(2)），沒有就空字串。sec：所屬大項標題（例「1-2 HSE」「安全衛生」）。
+- title：題目原文（保留原語言，太長可精簡到 150 字內）。zh：繁體中文簡短翻譯（30 字內）。detail：補充說明（填寫條件、單位、期間），沒有就空。
+- dept 只能是：safety(安全衛生、災害、HSE、環境)、finance(財務、決算、銀行、保險)、hr(員工數、勞動、教育訓練、人權)、quality(品質、檢查、ISO9001)、construction(施工實績、建設業許可、協力廠商、設備工具)、general(公司名、地址、代表、資本、股東、組織、聯絡窗口)、csr(倫理、法遵、反貪腐、反社、資安、個資、CSR)、other。
+- type 只能是：number(件數、人數、金額、時數、比率)、yesno(有無、是否)、date、text、doc(要提交文件或附件)。
+- cell：Excel 轉成的文字會寫成「工作表!C5=內容」，□＝空格。填這題應該寫答案的那一格（通常是題目右邊的□），格式「工作表名!C5」；不是 Excel 就空。
+- anchor：題目在原文中連續出現的一小段文字（10～30 字，一字不改，給程式找位置用）。
+只回 JSON：{"items":[{"no":"","sec":"","title":"","zh":"","detail":"","dept":"","type":"","cell":"","anchor":""}]}
+檔名：${p.name}`;
+  const parts = [{ text: prompt }];
+  if (p.b64) parts.push({ inline_data: { mime_type: p.mime || 'application/pdf', data: p.b64 } });
+  else parts.push({ text: '---- 文件內容 ----\n' + String(p.text || '').slice(0, 120000) });
+  const j = gemini_(parts);
+  const items = (j.items || []).filter(i => i && i.title).map(i => ({
+    k: rid_(8), no: String(i.no || ''), sec: String(i.sec || ''), title: String(i.title), zh: String(i.zh || ''), detail: String(i.detail || ''),
+    dept: DEPTS[i.dept] ? i.dept : 'other', type: ['number', 'yesno', 'date', 'text', 'doc'].indexOf(i.type) >= 0 ? i.type : 'text',
+    src: { file: p.name, cell: String(i.cell || ''), anchor: String(i.anchor || '') }
+  }));
+  return { ok: true, items: items };
+}
+
+/* ---------- Notion ---------- */
+function notion_(path, method, body) {
+  const r = UrlFetchApp.fetch('https://api.notion.com/v1/' + path, { method: method || 'get', contentType: 'application/json', muteHttpExceptions: true,
+    headers: { Authorization: 'Bearer ' + prop_('NOTION_KEY'), 'Notion-Version': '2022-06-28' }, payload: body ? JSON.stringify(body) : undefined });
+  const j = JSON.parse(r.getContentText() || '{}');
+  if (r.getResponseCode() >= 300) throw new Error('Notion ' + r.getResponseCode() + '：' + (j.message || '').slice(0, 150));
+  return j;
+}
+function txt_(v) {
+  if (!v) return '';
+  if (v.type === 'title') return v.title.map(x => x.plain_text).join('');
+  if (v.type === 'rich_text') return v.rich_text.map(x => x.plain_text).join('');
+  if (v.type === 'select') return v.select ? v.select.name : '';
+  if (v.type === 'multi_select') return v.multi_select.map(x => x.name).join(',');
+  return '';
+}
+function notionRows_() {
+  const db = prop_('NOTION_DB', DEFAULT_NOTION_DB);
+  let rows = [], cur = null;
+  for (let k = 0; k < 10; k++) {
+    const r = notion_('databases/' + db + '/query', 'post', Object.assign({ page_size: 100 }, cur ? { start_cursor: cur } : {}));
+    rows = rows.concat(r.results || []); if (!r.has_more) break; cur = r.next_cursor;
+  }
+  return rows.map(r => ({ id: r.id, q: txt_(r.properties['題目']), a: txt_(r.properties['標準答案']), cat: txt_(r.properties['分類']), st: txt_(r.properties['狀態']), memo: txt_(r.properties['備註']) }));
+}
+function rt_(s) { s = String(s || ''); const out = []; for (let i = 0; i < s.length && out.length < 50; i += 1900) out.push({ type: 'text', text: { content: s.slice(i, i + 1900) } }); return out; }
+
+// 用 Notion 問卷資料庫預填：AI 對應題目，能答的先填，答不了的標「需要回答」
+function prefill_(p) {
+  const s = load_(p.id), rows = notionRows_();
+  const items = s.items.filter(i => !i.off);
+  const lib = rows.map((r, n) => n + '｜' + r.q + '｜' + String(r.a).slice(0, 400) + (r.st === '待確認' ? '（未定案）' : '')).join('\n');
+  const res = {};
+  for (let b = 0; b < items.length; b += 40) {
+    const chunk = items.slice(b, b + 40);
+    const prompt = `下面是公司「問卷資料庫」（編號｜題目｜標準答案），以及客戶這次問卷的題目。
+請對每一題判斷：資料庫裡有沒有能直接回答的資訊。
+- 有：row＝最相關的資料庫編號；v＝依這題的問法寫好的答案（用題目的語言；數字、日期照資料庫，不可編造；Yes/No 題回答 Yes 或 No 開頭）。
+- 資料庫的答案標「未定案」時，v 照寫，但 sure=false。
+- 沒有或不確定：row=null，v=""。
+只回 JSON：{"items":[{"k":"","row":null,"v":"","sure":true}]}
+==== 問卷資料庫 ====
+${lib}
+==== 這次的題目 ====
+${chunk.map(i => i.k + '｜' + (i.no || '') + ' ' + i.title + (i.detail ? '（' + i.detail + '）' : '')).join('\n')}`;
+    (gemini_([{ text: prompt }]).items || []).forEach(x => { if (x && x.k) res[x.k] = x; });
+  }
+  return withLock_(() => {
+    const cur = load_(p.id);
+    cur.items.forEach(i => {
+      const x = res[i.k]; if (!x) return;
+      const row = x.row != null && rows[x.row] ? rows[x.row] : null;
+      i.pre = x.v ? { v: String(x.v), notionId: row ? row.id : '', from: row ? row.q : '', old: row ? row.a : '', sure: x.sure !== false } : null;
+      i.need = !x.v || x.sure === false;
+    });
+    cur.prefilled = now_();
+    return { ok: true, survey: store_(cur) };
+  });
+}
+
+/* ---------- AI：整理部門回覆 ---------- */
+function normalize_(p) {
+  const s = load_(p.id);
+  const todo = s.items.filter(i => !i.off && i.reply && (!i.ai || p.force) && (!p.keys || p.keys.indexOf(i.k) >= 0));
+  if (!todo.length) return { ok: true, survey: s, n: 0 };
+  const res = {};
+  for (let b = 0; b < todo.length; b += 30) {
+    const chunk = todo.slice(b, b + 30);
+    const prompt = `你是問卷回答的整理助手。各部門用中文或日文隨意回覆了客戶問卷的題目，請整理成可以直接填進客戶問卷的答案。
+規則：
+- v：最終答案，用「題目的語言」書寫，簡潔正式。數字題只寫數字＋單位；Yes/No 題以 Yes 或 No 開頭。
+- 有「預設答案」時：部門的「修改點」要套用到預設答案上；修改點空白＝沿用預設答案。
+- 不可編造部門沒寫的數字或事實。
+- flag：用繁體中文寫需要負責人注意的地方（答非所問、前後矛盾、缺單位、需附文件、口語不確定等），沒有就空字串。
+只回 JSON：{"items":[{"k":"","v":"","flag":""}]}
+${chunk.map(i => JSON.stringify({ k: i.k, 題目: i.title, 說明: i.detail || '', 類型: i.type, 預設答案: i.pre && i.pre.v || '', 部門回答: i.reply.v, 修改點: i.reply.change, 備註: i.reply.note })).join('\n')}`;
+    (gemini_([{ text: prompt }]).items || []).forEach(x => { if (x && x.k) res[x.k] = x; });
+  }
+  return withLock_(() => {
+    const cur = load_(p.id); let n = 0;
+    cur.items.forEach(i => { const x = res[i.k]; if (x && i.reply) { i.ai = { v: String(x.v || ''), flag: String(x.flag || ''), at: now_() }; n++; } });
+    return { ok: true, survey: store_(cur), n: n };
+  });
+}
+
+/* ---------- 確認 → 寫入 Notion ---------- */
+function confirm_(p) {
+  const s = load_(p.id), keys = p.keys || [], fin = p.finals || {}, done = [], errs = [];
+  const today = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd');
+  s.items.forEach(i => {
+    if (keys.indexOf(i.k) < 0) return;
+    const v = String(fin[i.k] != null ? fin[i.k] : (i.final || (i.ai && i.ai.v) || (i.pre && i.pre.v) || '')).trim();
+    if (!v) { errs.push((i.no || i.title.slice(0, 10)) + '：沒有答案'); return; }
+    try {
+      const props = { '標準答案': { rich_text: rt_(v) }, '狀態': { select: { name: '已填未確認寄出' } }, '提交日': { date: { start: today } } };
+      if (s.customer) props['來源客戶'] = { multi_select: [{ name: String(s.customer).slice(0, 90).replace(/,/g, ' ') }] };
+      const memo = '[' + today + ' ' + (s.name || '') + '] ' + (i.reply && i.reply.by ? '回覆：' + i.reply.by : '');
+      if (i.pre && i.pre.notionId) {
+        const page = notion_('pages/' + i.pre.notionId, 'get');
+        const oldA = txt_(page.properties['標準答案']), oldM = txt_(page.properties['備註']);
+        const cust = (page.properties['來源客戶'] && page.properties['來源客戶'].multi_select || []).map(x => ({ name: x.name }));
+        if (s.customer && !cust.some(x => x.name === s.customer)) cust.push({ name: String(s.customer).slice(0, 90).replace(/,/g, ' ') });
+        props['來源客戶'] = { multi_select: cust };
+        props['備註'] = { rich_text: rt_((oldA && oldA !== v ? memo + ' 舊答案：' + oldA.slice(0, 500) + '\n' : '') + oldM) };
+        notion_('pages/' + i.pre.notionId, 'patch', { properties: props });
+      } else {
+        props['題目'] = { title: rt_(i.title).slice(0, 1) };
+        props['分類'] = { select: { name: DEPT_TO_NOTION[i.dept] || '手續・其他' } };
+        props['來源檔案'] = { rich_text: rt_(i.src && i.src.file || '') };
+        props['備註'] = { rich_text: rt_(memo + (i.zh ? ' 中文：' + i.zh : '')) };
+        const pg = notion_('pages', 'post', { parent: { database_id: prop_('NOTION_DB', DEFAULT_NOTION_DB) }, properties: props });
+        i.pre = Object.assign({}, i.pre || {}, { notionId: pg.id });
+      }
+      done.push({ k: i.k, v: v, notionId: i.pre.notionId });
+    } catch (e) { errs.push((i.no || i.title.slice(0, 10)) + '：' + e.message); }
+  });
+  return withLock_(() => {
+    const cur = load_(p.id), m = {}; done.forEach(d => m[d.k] = d);
+    cur.items.forEach(i => { const d = m[i.k]; if (d) { i.final = d.v; i.notionDone = now_(); i.pre = Object.assign({}, i.pre || {}, { notionId: d.notionId }); } });
+    return { ok: true, survey: store_(cur), n: done.length, errors: errs };
+  });
+}
+
+/* ---------- Gemini（免費金鑰，型號自動換） ---------- */
+function geminiKeys_() {
+  const pr = PropertiesService.getScriptProperties().getProperties(), out = [];
+  Object.keys(pr).filter(k => /GEMINI/i.test(k) && !/MODEL/i.test(k)).sort().forEach(k => {
+    (String(pr[k]).match(/AIza[0-9A-Za-z_\-]{20,}/g) || []).forEach(x => { if (out.indexOf(x) < 0) out.push(x); });
+  });
+  return out;
+}
+function listModels_(key) {
+  const c = CacheService.getScriptCache(), hit = c.get('gm_models');
+  if (hit) return JSON.parse(hit);
+  const r = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', { headers: { 'x-goog-api-key': key }, muteHttpExceptions: true });
+  if (r.getResponseCode() !== 200) return [];
+  const names = (JSON.parse(r.getContentText()).models || []).filter(m => (m.supportedGenerationMethods || []).indexOf('generateContent') >= 0)
+    .map(m => m.name.replace('models/', '')).filter(n => /^gemini-[\d.]+-flash(-lite)?$/.test(n));
+  const ver = n => parseFloat(n.split('-')[1]) || 0;
+  names.sort((a, b) => (ver(b) - ver(a)) || (a.indexOf('lite') - b.indexOf('lite')));
+  c.put('gm_models', JSON.stringify(names), 21600);
+  return names;
+}
+function gemini_(parts) {
+  const keys = geminiKeys_();
+  if (!keys.length) throw new Error('還沒設定 GEMINI_API_KEY（指令碼屬性）');
+  const body = { contents: [{ parts: parts }], generationConfig: { responseMimeType: 'application/json', temperature: 0 } };
+  const cache = CacheService.getScriptCache(), until = Date.now() + 270000;
+  let last = '';
+  for (const key of keys) {
+    const pool = [cache.get('gm_ok'), prop_('GEMINI_MODEL')].concat(listModels_(key)).filter((m, i, a) => m && a.indexOf(m) === i).slice(0, 5);
+    for (const m of pool) {
+      if (Date.now() > until) break;
+      let r = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models/' + m + ':generateContent',
+        { method: 'post', contentType: 'application/json', headers: { 'x-goog-api-key': key }, payload: JSON.stringify(body), muteHttpExceptions: true });
+      let c = r.getResponseCode();
+      if ((c === 429 || c === 503) && !/per ?day/i.test(r.getContentText()) && Date.now() + 20000 < until) {
+        Utilities.sleep(15000);
+        r = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models/' + m + ':generateContent',
+          { method: 'post', contentType: 'application/json', headers: { 'x-goog-api-key': key }, payload: JSON.stringify(body), muteHttpExceptions: true });
+        c = r.getResponseCode();
+      }
+      if (c === 200) {
+        cache.put('gm_ok', m, 21600);
+        const j = JSON.parse(r.getContentText());
+        const t = (((j.candidates || [])[0] || {}).content || { parts: [{ text: '{}' }] }).parts.map(x => x.text || '').join('');
+        try { return JSON.parse(t); } catch (e) { const mm = t.match(/\{[\s\S]*\}/); if (mm) return JSON.parse(mm[0]); throw new Error('AI 回傳格式不對'); }
+      }
+      last = m + ' ' + c + '：' + r.getContentText().slice(0, 150);
+      if (c === 400 || c === 403) break;
+    }
+  }
+  throw new Error('AI 暫時不能用（' + last + '）。免費額度用完時，台灣時間下午 4 點重置');
+}

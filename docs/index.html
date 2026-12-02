@@ -1,0 +1,411 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>問卷工具</title>
+<meta name="theme-color" content="#0f6e6e">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="問卷工具">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap" id="app"></div>
+<div class="sticky hide" id="bar"><div class="wrap" id="barIn"></div></div>
+<div class="toast hide" id="toast"></div>
+<script>
+'use strict';
+const WEB_VER = '2026-12-02a';
+const PAGES = location.href.replace(/[#?].*$/, '').replace(/[^/]*$/, '');
+const DEPTS = { safety: '安全衛生', finance: '財務', hr: '人事・勞務', quality: '品質', construction: '施工・實績', general: '公司概要・總務', csr: '倫理・CSR・資安', other: '其他' };
+const TYPES = { number: '數字', yesno: '有／無', date: '日期', text: '文字', doc: '提交文件' };
+const $ = s => document.querySelector(s);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const LS = { get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} } };
+let CFG = LS.get('sh_cfg', { gas: '', key: '' }), CUR = null, FILTER = 'all', SHOW_LINKS = false, BUSY = '', POLL = null, SERVER_VER = '';
+const md = s => s ? String(s).slice(5, 16).replace('T', ' ') : '';
+function toast(t, ms) { const e = $('#toast'); e.textContent = t; e.classList.remove('hide'); clearTimeout(toast.h); toast.h = setTimeout(() => e.classList.add('hide'), ms || 2600); }
+function dl(name, data, type) { const b = data instanceof Blob ? data : new Blob([data], { type: type || 'application/octet-stream' }); const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 800); }
+function loadJs(src) { return new Promise((ok, ng) => { if (document.querySelector('script[src="' + src + '"]')) return ok(); const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => ng(new Error('載入失敗：' + src)); document.head.appendChild(s); }); }
+const LIB = {
+  xlsx: () => window.XLSX || loadJs('https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js'),
+  mammoth: () => window.mammoth || loadJs('https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js'),
+  zip: () => window.JSZip || loadJs('https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js'),
+  exceljs: () => window.ExcelJS || loadJs('https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js')
+};
+function b64(buf) { const u = new Uint8Array(buf); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); }
+function unb64(s) { const b = atob(s), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u.buffer; }
+
+async function gasUrl() {
+  if (CFG.gas) return CFG.gas;
+  try { const c = await fetch(PAGES + 'config.json?t=' + Date.now(), { cache: 'no-store' }).then(r => r.json()); if (c.gas) return c.gas; } catch (e) {}
+  return '';
+}
+async function api(action, data) {
+  const url = await gasUrl();
+  if (!url) throw new Error('還沒設定 GAS 網址（首頁下方「設定」）');
+  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(Object.assign({ action: action, key: CFG.key }, data || {})) });
+  const j = await r.json();
+  if (!j.ok) { const e = new Error(j.error || '失敗'); e.auth = j.auth === false; throw e; }
+  if (j.ver) SERVER_VER = j.ver;
+  return j;
+}
+async function run(label, fn) {
+  if (BUSY) return; BUSY = label; renderBar();
+  try { await fn(); } catch (e) { toast('⚠ ' + e.message, 6000); } finally { BUSY = ''; render(); }
+}
+
+/* ===== 路由 ===== */
+window.addEventListener('hashchange', () => { CUR = null; FILTER = 'all'; SHOW_LINKS = false; route(); });
+function route() {
+  clearInterval(POLL);
+  const h = location.hash;
+  if (h === '#new') return renderNew();
+  const m = h.match(/^#s\/(\w+)/);
+  if (m) { openSurvey(m[1]); POLL = setInterval(() => { if (!document.hidden && !BUSY && CUR) poll(); }, 30000); return; }
+  renderHome();
+}
+function render() { location.hash.startsWith('#s/') && CUR ? renderSurvey() : renderBar(); }
+
+/* ===== 首頁 ===== */
+async function renderHome() {
+  $('#bar').classList.add('hide');
+  $('#app').innerHTML = head('問卷工具') + `<div id="hl" class="card muted">讀取中…</div>
+  <div class="row"><a class="btn pri" href="#new">＋ 新問卷</a></div>
+  <div class="card"><details ${CFG.key ? '' : 'open'}><summary><b>設定</b></summary>
+   <label class="f">GAS 網址（/exec 結尾，空白＝用預設）</label><input type="url" id="cg" value="${esc(CFG.gas)}" placeholder="https://script.google.com/macros/s/…/exec">
+   <label class="f">後台密碼（GAS 指令碼屬性 ADMIN_KEY）</label><input type="password" id="ck" value="${esc(CFG.key)}">
+   <div class="row" style="margin-top:10px"><button class="pri" onclick="saveCfg()">儲存</button><button onclick="testConn()">測試連線（Gemini／Notion）</button></div>
+   <div id="cr" class="muted" style="margin-top:8px"></div></details></div>`;
+  if (!CFG.key) { $('#hl').innerHTML = '請先在下面「設定」填密碼'; return; }
+  try {
+    const j = await api('list');
+    const L = j.list;
+    $('#hl').outerHTML = `<div class="card sum">
+      <div>📋 問卷 <b>${L.length}</b> 份</div>
+      <div>部門回覆 <b>${L.reduce((a, s) => a + s.replied, 0)}</b> 題，已寫入 Notion <b>${L.reduce((a, s) => a + s.confirmed, 0)}</b> 題</div></div>` +
+      (L.map(s => `<a class="card" style="display:block;text-decoration:none;color:inherit" href="#s/${s.id}">
+        <div class="top"><b>${esc(s.name || '（未命名）')}</b><span class="muted">${esc(s.customer || '')}${s.deadline ? '・截止 ' + esc(s.deadline) : ''}</span></div>
+        <div class="muted">題目 ${s.total}・回覆 ${s.replied}・寫入 Notion ${s.confirmed}</div>
+        <div class="bar"><i style="width:${s.total ? Math.round(s.replied / s.total * 100) : 0}%"></i></div></a>`).join('') || '<div class="card muted">還沒有問卷，按「＋ 新問卷」開始</div>');
+    $('.ver').textContent = verText();
+  } catch (e) { $('#hl').innerHTML = '<span class="bad">' + esc(e.message) + '</span>'; }
+}
+function verText() { return '網頁 ' + WEB_VER + (SERVER_VER ? '・伺服器 ' + SERVER_VER : ''); }
+function head(t, back) {
+  return `<div class="top"><div>${back ? '<a href="#">← 問卷列表</a>' : ''}<h1>${esc(t)}</h1></div>
+  <div class="row"><span class="ver">${verText()}</span><button class="sm" onclick="checkUpdate()">更新版本</button></div></div>`;
+}
+function saveCfg() { CFG = { gas: $('#cg').value.trim(), key: $('#ck').value.trim() }; LS.set('sh_cfg', CFG); toast('已儲存'); renderHome(); }
+async function testConn() {
+  $('#cr').textContent = '測試中…';
+  try { const j = await api('ping'); $('#cr').innerHTML = `伺服器 ${esc(j.ver)}<br>Gemini：${esc(j.gemini)}<br>Notion：${esc(j.notion)}<br><a href="${esc(j.folder)}" target="_blank">資料存放的 Drive 資料夾</a>`; }
+  catch (e) { $('#cr').innerHTML = '<span class="bad">' + esc(e.message) + '</span>'; }
+}
+async function checkUpdate() {
+  try {
+    const v = await fetch(PAGES + 'version.json?t=' + Date.now(), { cache: 'no-store' }).then(r => r.json());
+    if (v.web === WEB_VER) { toast('已是最新版 ' + WEB_VER); return; }
+    toast('更新到 ' + v.web + '…');
+    if (window.caches) for (const k of await caches.keys()) await caches.delete(k);
+    if (navigator.serviceWorker) for (const r of await navigator.serviceWorker.getRegistrations()) await r.update();
+    setTimeout(() => location.reload(), 400);
+  } catch (e) { location.reload(); }
+}
+
+/* ===== 新問卷：丟檔案 → AI 讀需求 ===== */
+let NEWFILES = [];
+function renderNew() {
+  NEWFILES = [];
+  $('#bar').classList.add('hide');
+  $('#app').innerHTML = head('新問卷', true) + `<div class="card">
+   <div class="grid2"><div><label class="f">問卷名稱</label><input type="text" id="nn" placeholder="例：2026 協力會社審查"></div>
+   <div><label class="f">客戶</label><input type="text" id="nc" placeholder="例：Air Liquide"></div></div>
+   <label class="f">回覆期限</label><input type="date" id="nd" style="max-width:220px">
+   <label class="f">客戶的文件（可以整包 zip，或一次選多個 PDF／Word／Excel）</label>
+   <div class="drop" id="drop">拖到這裡，或 <label class="btn">選擇檔案<input type="file" id="nf" multiple hidden accept=".zip,.pdf,.docx,.xlsx,.xlsm,.xls,.csv"></label></div>
+   <div id="fl" style="margin-top:8px"></div>
+   <div class="row" style="margin-top:10px"><button class="pri" id="go" onclick="startRead()" disabled>開始讀取</button><span class="muted" id="np"></span></div></div>
+   <div class="muted">AI 會讀每個檔案，列出客戶要的每一項並分到部門。讀完可以再改。Excel／Word 原檔會存到你的 Google Drive，之後用來填回答案。</div>`;
+  const d = $('#drop');
+  ['dragover', 'dragenter'].forEach(e => d.addEventListener(e, ev => { ev.preventDefault(); d.classList.add('on'); }));
+  ['dragleave', 'drop'].forEach(e => d.addEventListener(e, () => d.classList.remove('on')));
+  d.addEventListener('drop', ev => { ev.preventDefault(); addFiles(ev.dataTransfer.files); });
+  $('#nf').onchange = e => addFiles(e.target.files);
+}
+function kindOf(n) { n = n.toLowerCase(); return /\.pdf$/.test(n) ? 'pdf' : /\.docx$/.test(n) ? 'docx' : /\.(xlsx|xlsm)$/.test(n) ? 'xlsx' : /\.(xls|csv)$/.test(n) ? 'xls' : /\.doc$/.test(n) ? 'doc' : ''; }
+async function addFiles(list) {
+  for (const f of list) {
+    if (/\.zip$/i.test(f.name)) {
+      try {
+        await LIB.zip();
+        const z = await JSZip.loadAsync(await f.arrayBuffer(), { decodeFileName: b => { try { return new TextDecoder('utf-8', { fatal: true }).decode(b); } catch (e) { return new TextDecoder('shift_jis').decode(b); } } });
+        for (const p of Object.keys(z.files).sort()) {
+          const e = z.files[p], base = p.split('/').pop();
+          if (e.dir || /__MACOSX|\/\.|^\.|~\$/.test(p) || base.startsWith('.')) continue;
+          NEWFILES.push({ name: p, kind: kindOf(p), buf: await e.async('arraybuffer') });
+        }
+      } catch (e) { toast(f.name + ' 解壓失敗：' + e.message, 5000); }
+    } else NEWFILES.push({ name: f.name, kind: kindOf(f.name), buf: await f.arrayBuffer() });
+  }
+  showFiles();
+}
+function showFiles() {
+  $('#fl').innerHTML = NEWFILES.map((f, i) => `<div class="row muted" style="justify-content:space-between;border-bottom:1px solid var(--line);padding:4px 0">
+   <span>${f.kind ? '📄' : '⛔'} ${esc(f.name)} <span class="tag">${f.kind || '不支援'}</span>${f.kind === 'doc' ? ' <span class="warn">舊版 .doc 請另存成 .docx</span>' : ''} <span id="fs${i}">${esc(f.st || '')}</span></span>
+   <button class="sm" onclick="NEWFILES.splice(${i},1);showFiles()">移除</button></div>`).join('');
+  $('#go').disabled = !NEWFILES.some(f => ['pdf', 'docx', 'xlsx', 'xls'].includes(f.kind));
+}
+async function xlsxText(buf) {
+  await LIB.xlsx();
+  const wb = XLSX.read(buf, { type: 'array' }), out = [];
+  for (const sn of wb.SheetNames) {
+    const ws = wb.Sheets[sn]; if (!ws['!ref']) continue;
+    const rg = XLSX.utils.decode_range(ws['!ref']);
+    out.push('## 工作表：' + sn);
+    for (let r = rg.s.r; r <= Math.min(rg.e.r, rg.s.r + 600); r++) {
+      const cells = []; let last = -1;
+      for (let c = rg.s.c; c <= Math.min(rg.e.c, 30); c++) { const v = ws[XLSX.utils.encode_cell({ r, c })]; if (v && String(v.w ?? v.v).trim()) last = c; }
+      if (last < 0) continue;
+      for (let c = rg.s.c; c <= Math.min(last + 2, rg.e.c + 2, 32); c++) { const a = XLSX.utils.encode_cell({ r, c }), v = ws[a]; const t = v ? String(v.w ?? v.v).replace(/\s+/g, ' ').trim() : ''; cells.push(sn + '!' + a + '=' + (t || '□')); }
+      out.push(cells.join(' | '));
+    }
+  }
+  return '（格式：工作表!儲存格=內容，□＝空格，通常是要填答案的地方）\n' + out.join('\n');
+}
+async function docxText(buf) {
+  await LIB.mammoth();
+  const html = (await mammoth.convertToHtml({ arrayBuffer: buf })).value, doc = new DOMParser().parseFromString(html, 'text/html'), out = [];
+  doc.body.querySelectorAll('h1,h2,h3,h4,p,li,table').forEach(el => {
+    if (el.tagName !== 'TABLE' && el.closest('table')) return;
+    if (el.tagName === 'TABLE') { el.querySelectorAll('tr').forEach(tr => out.push('| ' + [...tr.children].map(td => td.textContent.replace(/\s+/g, ' ').trim() || '□').join(' | ') + ' |')); return; }
+    const t = el.textContent.replace(/\s+/g, ' ').trim(); if (t) out.push(t);
+  });
+  return out.join('\n');
+}
+async function startRead() {
+  const name = $('#nn').value.trim() || (NEWFILES[0] ? NEWFILES[0].name.replace(/[\/].*$/, '').replace(/\.[^.]+$/, '') : '問卷');
+  const files = NEWFILES.filter(f => ['pdf', 'docx', 'xlsx', 'xls'].includes(f.kind));
+  $('#go').disabled = true;
+  await run('讀取中', async () => {
+    const s = (await api('save', { survey: { name, customer: $('#nc').value.trim(), deadline: $('#nd').value } })).survey;
+    const items = [], meta = [];
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i], idx = NEWFILES.indexOf(f), st = t => { f.st = t; const e = $('#fs' + idx); if (e) e.textContent = t; $('#np').textContent = `${i + 1}/${files.length}：${t}`; };
+      try {
+        const m = { name: f.name, kind: f.kind };
+        if (f.kind === 'xlsx' || f.kind === 'docx') { st('上傳原檔…'); m.fileId = (await api('uploadOrig', { id: s.id, name: f.name.split('/').pop(), b64: b64(f.buf), mime: f.kind === 'xlsx' ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' })).fileId; }
+        st('AI 讀取中…');
+        let payload;
+        if (f.kind === 'pdf') { if (f.buf.byteLength > 15e6) throw new Error('PDF 超過 15MB'); payload = { name: f.name, b64: b64(f.buf), mime: 'application/pdf' }; }
+        else payload = { name: f.name, text: f.kind === 'docx' ? await docxText(f.buf) : await xlsxText(f.buf) };
+        const got = (await api('extract', payload)).items;
+        got.forEach(x => { x.src.fi = meta.length; });
+        items.push(...got); meta.push(m); st('✓ ' + got.length + ' 項');
+      } catch (e) { st('⚠ ' + e.message); }
+    }
+    if (!items.length) throw new Error('沒有讀到任何項目');
+    await api('save', { survey: { id: s.id, files: meta, items } });
+    location.hash = '#s/' + s.id;
+  });
+}
+
+/* ===== 問卷頁 ===== */
+const dirtyKey = () => 'sh_final_' + (CUR && CUR.id);
+let FINALS = {};
+async function openSurvey(id) {
+  $('#app').innerHTML = head('讀取中…', true);
+  try { CUR = (await api('get', { id })).survey; FINALS = LS.get('sh_final_' + id, {}); renderSurvey(); }
+  catch (e) { $('#app').innerHTML = head('問卷', true) + '<div class="card bad">' + esc(e.message) + '</div>'; }
+}
+async function poll() { try { const j = await api('get', { id: CUR.id, rev: CUR.updated }); if (!j.same) { const before = CUR.items.filter(i => i.reply).length; CUR = j.survey; const n = CUR.items.filter(i => i.reply).length - before; if (n > 0) toast('📨 收到新回覆 ' + n + ' 題'); renderSurvey(); } } catch (e) {} }
+const live = () => CUR.items.filter(i => !i.off);
+function answerOf(i) { return FINALS[i.k] != null ? FINALS[i.k] : (i.final || (i.ai && i.ai.v) || (!i.reply || (!i.reply.change && !i.reply.v) ? (i.pre && i.pre.v) : '') || (i.reply && i.reply.v) || ''); }
+function stateOf(i) { return i.notionDone && answerOf(i) === i.final ? 'done' : i.reply ? (i.ai ? 'ai' : 'replied') : 'wait'; }
+function nextStep() {
+  const L = live();
+  if (!CUR.prefilled) return { t: '用 Notion 資料庫預填答案', b: '<button class="pri" onclick="doPrefill()">🔎 用 Notion 預填</button>' };
+  if (!L.some(i => i.reply)) return { t: '把連結發給各部門', b: '<button class="pri" onclick="SHOW_LINKS=true;renderSurvey();$(\'#links\').scrollIntoView()">🔗 發連結</button>' };
+  if (L.some(i => i.reply && !i.ai)) return { t: '有新回覆，讓 AI 整理', b: '<button class="pri" onclick="doNormalize()">✨ AI 整理回覆</button>' };
+  const c = L.filter(i => FINALS['c_' + i.k]).length;
+  if (c) return { t: '確認好的寫進 Notion', b: `<button class="pri" onclick="doConfirm()">✅ 寫入 Notion（${c}）</button>` };
+  if (L.some(i => i.notionDone)) return { t: '填回客戶檔案', b: '<button class="pri" onclick="$(\'#fill\').scrollIntoView()">📥 填回客戶檔案</button>' };
+  return { t: '逐題看過，勾「確認」', b: '' };
+}
+function renderBar() {
+  const bar = $('#bar');
+  if (!CUR || !location.hash.startsWith('#s/')) { if (BUSY) { bar.classList.remove('hide'); $('#barIn').innerHTML = `<span>⏳ ${esc(BUSY)}…</span>`; } else bar.classList.add('hide'); return; }
+  const n = nextStep(); bar.classList.remove('hide');
+  $('#barIn').innerHTML = BUSY ? `<span>⏳ ${esc(BUSY)}…（請勿關閉）</span>` : `<span class="muted">下一步：${esc(n.t)}</span>${n.b}`;
+}
+function renderSurvey() {
+  if (!CUR) return;
+  const L = live(), by = {};
+  L.forEach(i => { const d = by[i.dept] = by[i.dept] || { t: 0, r: 0 }; d.t++; if (i.reply) d.r++; });
+  const nNeed = L.filter(i => i.need).length, nPre = L.filter(i => i.pre && i.pre.v).length, nRep = L.filter(i => i.reply).length, nDone = L.filter(i => i.notionDone).length, nFlag = L.filter(i => i.ai && i.ai.flag).length;
+  const shown = L.filter(i => FILTER === 'all' || i.dept === FILTER || (FILTER === 'wait' && !i.reply && i.need) || (FILTER === 'rep' && i.reply && !i.notionDone) || (FILTER === 'flag' && i.ai && i.ai.flag));
+  const depts = Object.keys(DEPTS).filter(d => by[d]);
+  let html = head(CUR.name || '問卷', true) + `<div class="muted">${esc(CUR.customer || '')}${CUR.deadline ? '・截止 ' + esc(CUR.deadline) : ''}</div>
+  <div class="card sum">
+   <div>📋 題目 <b>${L.length}</b>（預填 ${nPre}・需要回答 <span class="${nNeed ? 'bad' : ''}">${nNeed}</span>）</div>
+   <div>📨 部門回覆 <b>${nRep}</b> / ${L.length}${nFlag ? `　<span class="warn">⚠ 要注意 ${nFlag}</span>` : ''}</div>
+   <div>✅ 已寫入 Notion <b>${nDone}</b> / ${L.length}</div>
+   <div class="muted">${depts.map(d => `${DEPTS[d]} ${by[d].r}/${by[d].t}`).join('　')}</div></div>
+  <div class="card"><div class="row">
+   <button onclick="doPrefill()">🔎 ${CUR.prefilled ? '重新' : ''}Notion 預填</button>
+   <button onclick="SHOW_LINKS=!SHOW_LINKS;renderSurvey()">🔗 發連結</button>
+   <button onclick="doNormalize()" ${L.some(i => i.reply) ? '' : 'disabled'}>✨ AI 整理回覆</button>
+   <button onclick="doConfirm()">✅ 寫入 Notion（${L.filter(i => FINALS['c_' + i.k]).length}）</button>
+   <button onclick="exportXlsx()">📊 匯出 Excel</button>
+   <button onclick="poll()">🔄</button></div>
+   <div id="links" class="${SHOW_LINKS ? '' : 'hide'}" style="margin-top:10px">${linksHtml(depts, by)}</div></div>
+  <div class="row" style="margin:4px 0">${[['all', '全部 ' + L.length]].concat(depts.map(d => [d, DEPTS[d] + ' ' + by[d].t]), [['wait', '未回覆的必填'], ['rep', '待確認'], ['flag', '⚠ 要注意']])
+    .map(([k, t]) => `<span class="chip ${FILTER === k ? 'on' : ''}" onclick="FILTER='${k}';renderSurvey()">${esc(t)}</span>`).join('')}
+   <label class="muted" style="margin-left:auto;display:flex;gap:6px;align-items:center"><input type="checkbox" ${L.length && L.every(i => FINALS['c_' + i.k]) ? 'checked' : ''} onchange="checkAll(this.checked)">全部勾確認</label></div>`;
+  let lastD = '', lastS = '';
+  [...shown].sort((a, b) => Object.keys(DEPTS).indexOf(a.dept) - Object.keys(DEPTS).indexOf(b.dept)).forEach(i => {
+    if (i.dept !== lastD) { html += `<h2 style="margin-top:18px">${esc(DEPTS[i.dept])}</h2>`; lastD = i.dept; lastS = ''; }
+    if ((i.sec || '') !== lastS) { lastS = i.sec || ''; if (lastS) html += `<h3>${esc(lastS)}</h3>`; }
+    html += itemHtml(i);
+  });
+  html += `<div class="row" style="margin-top:8px"><button onclick="addItem()">＋ 新增一項</button></div>` + fillHtml() +
+   `<div class="card"><details><summary>其他</summary><div class="row"><button onclick="editMeta()">改名稱／期限</button><button onclick="closeSurvey()">${CUR.closed ? '重新開放收件' : '停止收件（連結失效）'}</button><button onclick="delSurvey()" class="bad">刪除問卷</button></div></details></div>`;
+  $('#app').innerHTML = html;
+  renderBar();
+}
+function itemHtml(i) {
+  const a = answerOf(i), st = stateOf(i), r = i.reply, p = i.pre;
+  return `<div class="item" id="it_${i.k}">
+   <div><span class="qno">${esc(i.no)}</span><span class="qt">${esc(i.title)}</span><span class="tag">${TYPES[i.type] || i.type}</span>${i.need && !i.reply ? '<span class="tag need">需要回答</span>' : ''}</div>
+   ${i.zh && i.zh !== i.title ? `<div class="muted">${esc(i.zh)}</div>` : ''}${i.detail ? `<div class="muted">${esc(i.detail)}</div>` : ''}
+   ${p && p.v ? `<div class="box pre">📚 預填：${esc(p.v)}${p.sure === false ? ' <span class="warn">（資料庫標未定案）</span>' : ''}${p.from ? `<div class="muted">來源：${esc(p.from)}</div>` : ''}</div>` : ''}
+   ${r ? `<div class="box rep">📨 ${esc(r.by || '')} ${md(r.at)}${r.v ? '<br>回答：' + esc(r.v) : ''}${r.change ? '<br>修改點：' + esc(r.change) : ''}${r.note ? '<br>備註：' + esc(r.note) : ''}</div>` : ''}
+   ${i.ai && i.ai.flag ? `<div class="warn" style="margin-top:6px">⚠ ${esc(i.ai.flag)}</div>` : ''}
+   <label class="f">最終答案${i.ai ? '（AI 整理後，可直接改）' : ''}</label>
+   <textarea rows="2" oninput="setFinal('${i.k}',this.value)">${esc(a)}</textarea>
+   <div class="row" style="justify-content:space-between;margin-top:6px">
+    <label style="display:flex;gap:6px;align-items:center;min-height:40px"><input type="checkbox" ${FINALS['c_' + i.k] ? 'checked' : ''} onchange="setChk('${i.k}',this.checked)">確認</label>
+    <span class="muted">${st === 'done' ? '<span class="ok">✓ 已寫入 Notion ' + md(i.notionDone) + '</span>' : st === 'wait' ? (i.need ? '等部門回覆' : '') : ''}</span>
+    <span><select class="sm" style="width:auto;min-height:36px" onchange="setItem('${i.k}','dept',this.value)">${Object.keys(DEPTS).map(d => `<option value="${d}" ${d === i.dept ? 'selected' : ''}>${DEPTS[d]}</option>`).join('')}</select>
+    <button class="sm" onclick="editItem('${i.k}')">✏️</button></span></div></div>`;
+}
+function linksHtml(depts, by) {
+  if (!CUR.prefilled) return '<div class="warn">建議先按「Notion 預填」，部門才看得到預設答案。</div>' + linkRows(depts, by);
+  return linkRows(depts, by);
+}
+function linkFor(d) { return PAGES + 'f.html?s=' + CUR.id + '&d=' + d + '&t=' + CUR.tokens[d]; }
+function linkRows(depts, by) {
+  return `<div class="muted">每個部門一條連結，對方點開就能填，不用登入。</div>` + depts.map(d => {
+    const u = linkFor(d), msg = `【${CUR.name}】${DEPTS[d]}的確認表，請在${CUR.deadline || '期限'}前填寫送出：\n${u}`;
+    return `<div class="row" style="margin-top:8px;border-top:1px solid var(--line);padding-top:8px"><b style="min-width:120px">${DEPTS[d]}</b><span class="muted">${by[d].r}/${by[d].t} 已回</span>
+     <button class="sm" onclick="copy('${u}')">複製連結</button>
+     <a class="btn sm" style="min-height:36px" target="_blank" href="https://line.me/R/share?text=${encodeURIComponent(msg)}">LINE</a>
+     <a class="btn sm" style="min-height:36px" href="mailto:?subject=${encodeURIComponent(CUR.name + ' ' + DEPTS[d] + ' 確認表')}&body=${encodeURIComponent(msg)}">Email</a>
+     <a class="btn sm" style="min-height:36px" target="_blank" href="${u}">預覽</a></div>`;
+  }).join('');
+}
+function copy(t) { navigator.clipboard.writeText(t).then(() => toast('已複製'), () => prompt('請複製', t)); }
+function setFinal(k, v) { FINALS[k] = v; LS.set(dirtyKey(), FINALS); }
+function setChk(k, v) { if (v) FINALS['c_' + k] = 1; else delete FINALS['c_' + k]; LS.set(dirtyKey(), FINALS); renderBar(); const b = [...document.querySelectorAll('button')].find(x => x.textContent.startsWith('✅ 寫入')); if (b) b.textContent = '✅ 寫入 Notion（' + live().filter(i => FINALS['c_' + i.k]).length + '）'; }
+function checkAll(v) { live().forEach(i => { if (v && answerOf(i)) FINALS['c_' + i.k] = 1; else delete FINALS['c_' + i.k]; }); LS.set(dirtyKey(), FINALS); renderSurvey(); }
+async function saveItems() { const j = await api('save', { survey: { id: CUR.id, items: CUR.items } }); CUR = j.survey; }
+function setItem(k, f, v) { const i = CUR.items.find(x => x.k === k); i[f] = v; run('儲存', saveItems); }
+function editItem(k) {
+  const i = CUR.items.find(x => x.k === k), el = $('#it_' + k);
+  el.innerHTML = `<div class="grid2"><div><label class="f">編號</label><input type="text" id="e_no" value="${esc(i.no)}"></div><div><label class="f">填寫方式</label><select id="e_ty">${Object.keys(TYPES).map(t => `<option value="${t}" ${t === i.type ? 'selected' : ''}>${TYPES[t]}</option>`).join('')}</select></div></div>
+   <label class="f">大項</label><input type="text" id="e_sec" value="${esc(i.sec)}"><label class="f">題目</label><textarea id="e_ti">${esc(i.title)}</textarea>
+   <label class="f">中文</label><input type="text" id="e_zh" value="${esc(i.zh)}"><label class="f">說明</label><input type="text" id="e_de" value="${esc(i.detail)}">
+   <label style="display:flex;gap:6px;align-items:center;min-height:40px"><input type="checkbox" id="e_need" ${i.need ? 'checked' : ''}>需要部門回答（必填）</label>
+   <div class="row" style="margin-top:8px"><button class="pri" onclick="saveEdit('${k}')">儲存</button><button onclick="renderSurvey()">取消</button><button class="bad" onclick="if(confirm('刪除這一項？'))saveEdit('${k}',true)">刪除這項</button></div>`;
+}
+function saveEdit(k, off) {
+  const i = CUR.items.find(x => x.k === k);
+  if (off) i.off = true; else Object.assign(i, { no: $('#e_no').value.trim(), type: $('#e_ty').value, sec: $('#e_sec').value.trim(), title: $('#e_ti').value.trim(), zh: $('#e_zh').value.trim(), detail: $('#e_de').value.trim(), need: $('#e_need').checked });
+  run('儲存', saveItems);
+}
+function addItem() {
+  const k = 'n' + Date.now().toString(36);
+  CUR.items.push({ k, no: '', sec: '', title: '（新項目）', zh: '', detail: '', dept: FILTER in DEPTS ? FILTER : 'other', type: 'text', need: true, src: {} });
+  renderSurvey(); editItem(k); $('#it_' + k).scrollIntoView({ block: 'center' });
+}
+function editMeta() { const n = prompt('問卷名稱', CUR.name); if (n == null) return; const d = prompt('回覆期限（YYYY-MM-DD）', CUR.deadline || ''); run('儲存', async () => { CUR = (await api('save', { survey: { id: CUR.id, name: n, deadline: d || '' } })).survey; }); }
+function closeSurvey() { CUR.closed = !CUR.closed; run('儲存', async () => { CUR = (await api('save', { survey: { id: CUR.id, closed: CUR.closed } })).survey; }); }
+function delSurvey() { if (!confirm('刪除整份問卷？（Drive 上的檔案會移到垃圾桶）')) return; run('刪除', async () => { await api('del', { id: CUR.id }); location.hash = ''; }); }
+function doPrefill() { run('Notion 預填中（約 1 分鐘）', async () => { await saveItems(); CUR = (await api('prefill', { id: CUR.id })).survey; toast('預填完成：' + live().filter(i => i.pre && i.pre.v).length + ' 題有答案'); }); }
+function doNormalize() { run('AI 整理回覆中', async () => { const j = await api('normalize', { id: CUR.id }); CUR = j.survey; live().forEach(i => { if (i.ai && FINALS[i.k] != null && !FINALS['c_' + i.k]) delete FINALS[i.k]; }); LS.set(dirtyKey(), FINALS); toast('AI 整理了 ' + j.n + ' 題'); }); }
+function doConfirm() {
+  const ks = live().filter(i => FINALS['c_' + i.k]);
+  if (!ks.length) { toast('先在題目下面勾「確認」'); return; }
+  const diff = ks.filter(i => i.pre && i.pre.notionId && i.pre.old && i.pre.old !== answerOf(i)).length;
+  if (!confirm(`寫入 Notion ${ks.length} 題？\n・新增 ${ks.filter(i => !(i.pre && i.pre.notionId)).length} 題\n・更新 ${ks.length - ks.filter(i => !(i.pre && i.pre.notionId)).length} 題（其中 ${diff} 題答案有改，舊答案會留在備註）`)) return;
+  run('寫入 Notion', async () => {
+    const finals = {}; ks.forEach(i => finals[i.k] = answerOf(i));
+    const j = await api('confirm', { id: CUR.id, keys: ks.map(i => i.k), finals });
+    CUR = j.survey; ks.forEach(i => { delete FINALS['c_' + i.k]; delete FINALS[i.k]; }); LS.set(dirtyKey(), FINALS);
+    toast('已寫入 ' + j.n + ' 題' + (j.errors.length ? '；失敗：' + j.errors.join('、') : ''), j.errors.length ? 8000 : 3000);
+  });
+}
+
+/* ===== 匯出、填回客戶檔案 ===== */
+function fillHtml() {
+  const fs = (CUR.files || []).map((f, n) => ({ f, n })).filter(x => x.f.fileId);
+  return `<div class="card" id="fill"><h2>📥 填回客戶檔案</h2><div class="muted">用「最終答案」填進客戶原本的檔案（建議先寫入 Notion 再填）。找不到位置的題目會列在檔案最後。</div>
+   ${fs.map(x => `<div class="row" style="margin-top:8px"><span>${esc(x.f.name)}</span><button class="sm" onclick="fillBack(${x.n})">下載填好的檔案</button></div>`).join('') || '<div class="muted" style="margin-top:6px">這份問卷沒有 Excel／Word 原檔（PDF 之後再支援）。可以用「匯出 Excel」。</div>'}</div>`;
+}
+async function exportXlsx() {
+  await LIB.xlsx();
+  const rows = [['部門', '大項', '編號', '題目', '中文', '預填（Notion）', '部門回答', '修改點', '備註', '回覆人', 'AI 提醒', '最終答案', '已寫入 Notion']];
+  live().forEach(i => rows.push([DEPTS[i.dept], i.sec, i.no, i.title, i.zh, i.pre && i.pre.v || '', i.reply && i.reply.v || '', i.reply && i.reply.change || '', i.reply && i.reply.note || '', i.reply && i.reply.by || '', i.ai && i.ai.flag || '', answerOf(i), i.notionDone ? md(i.notionDone) : '']));
+  const ws = XLSX.utils.aoa_to_sheet(rows); ws['!cols'] = [12, 14, 8, 50, 24, 30, 30, 24, 20, 10, 24, 40, 10].map(w => ({ wch: w }));
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, '彙整');
+  dl((CUR.name || '問卷') + '_彙整.xlsx', new Blob([XLSX.write(wb, { type: 'array', bookType: 'xlsx' })]));
+}
+function fillBack(n) {
+  const f = CUR.files[n], its = live().filter(i => i.src && i.src.fi === n && answerOf(i));
+  run('製作檔案', async () => {
+    const buf = unb64((await api('getOrig', { fileId: f.fileId })).b64);
+    const base = f.name.split('/').pop().replace(/\.[^.]+$/, ''), miss = [];
+    if (f.kind === 'xlsx') {
+      await LIB.exceljs();
+      const wb = new ExcelJS.Workbook(); await wb.xlsx.load(buf);
+      its.forEach(i => {
+        const c = i.src.cell || '', p = c.lastIndexOf('!'), ws = p > 0 ? wb.getWorksheet(c.slice(0, p).replace(/^'|'$/g, '')) : null;
+        if (!ws) { miss.push(i); return; }
+        const v = answerOf(i), num = i.type === 'number' && /^-?[\d,]+(\.\d+)?$/.test(v.trim()) ? Number(v.replace(/,/g, '')) : null;
+        ws.getCell(c.slice(p + 1)).value = num != null ? num : v;
+      });
+      if (miss.length) { const ws = wb.addWorksheet('未填入的答案'); ws.addRow(['編號', '題目', '答案']); miss.forEach(i => ws.addRow([i.no, i.title, answerOf(i)])); ws.getColumn(2).width = 60; ws.getColumn(3).width = 60; }
+      dl(base + '_回答.xlsx', new Blob([await wb.xlsx.writeBuffer()]));
+    } else {
+      await LIB.zip();
+      const z = await JSZip.loadAsync(buf), xml = await z.file('word/document.xml').async('string');
+      const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main', doc = new DOMParser().parseFromString(xml, 'application/xml');
+      const ps = [...doc.getElementsByTagNameNS(W, 'p')], ptxt = p => [...p.getElementsByTagNameNS(W, 't')].map(t => t.textContent).join('');
+      const norm = s => String(s || '').replace(/\s+/g, '');
+      const run_ = (text, color) => { const r = doc.createElementNS(W, 'w:r'); if (color) { const pr = doc.createElementNS(W, 'w:rPr'), c = doc.createElementNS(W, 'w:color'); c.setAttributeNS(W, 'w:val', color); pr.appendChild(c); r.appendChild(pr); } const t = doc.createElementNS(W, 'w:t'); t.setAttribute('xml:space', 'preserve'); t.textContent = text; r.appendChild(t); return r; };
+      its.forEach(i => {
+        const an = norm(i.src.anchor) || norm(i.title).slice(0, 25), p = an && ps.find(x => norm(ptxt(x)).includes(an));
+        if (!p) { miss.push(i); return; }
+        const tc = p.parentNode && p.parentNode.localName === 'tc' ? p.parentNode : null;
+        let target = null;
+        if (tc) { let n = tc.nextSibling; while (n) { if (n.localName === 'tc' && !norm([...n.getElementsByTagNameNS(W, 't')].map(t => t.textContent).join(''))) { target = n.getElementsByTagNameNS(W, 'p')[0]; break; } n = n.nextSibling; } }
+        if (target) target.appendChild(run_(answerOf(i)));
+        else { const np = doc.createElementNS(W, 'w:p'); np.appendChild(run_('→ ' + answerOf(i), '1F6FEB')); p.parentNode.insertBefore(np, p.nextSibling); }
+      });
+      const body = doc.getElementsByTagNameNS(W, 'body')[0], sect = [...body.childNodes].reverse().find(n => n.localName === 'sectPr');
+      if (miss.length) { const add = t => { const np = doc.createElementNS(W, 'w:p'); np.appendChild(run_(t, 'C62828')); body.insertBefore(np, sect || null); }; add('【找不到位置的答案】'); miss.forEach(i => add((i.no || '') + ' ' + i.title + '：' + answerOf(i))); }
+      z.file('word/document.xml', new XMLSerializer().serializeToString(doc));
+      dl(base + '_回答.docx', await z.generateAsync({ type: 'blob' }));
+    }
+    toast(`已填入 ${its.length - miss.length} 題` + (miss.length ? `，${miss.length} 題找不到位置（列在檔案最後）` : ''), 5000);
+  });
+}
+
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+route();
+</script>
+</body>
+</html>

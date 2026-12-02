@@ -50,3 +50,9 @@ label.f{display:block;font-size:13px;color:var(--sub);margin:8px 0 3px}
 details>summary{cursor:pointer;min-height:36px;display:flex;align-items:center}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 @media (max-width:560px){.grid2{grid-template-columns:1fr}.sum{font-size:17px}}
+.sect{margin:22px 0 8px;padding:10px 12px;border-radius:10px}
+.sect h2{margin:0 0 4px}
+.sect.s1{background:#e8f4f1;border-left:5px solid #0f6e6e}
+.sect.s2{background:#fdecec;border-left:5px solid #c0392b}
+.tag.warn{background:#fff3cd;color:#8a6d00}
+@media (prefers-color-scheme:dark){.sect.s1{background:#12302d}.sect.s2{background:#3a1d1d}}

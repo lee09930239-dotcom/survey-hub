@@ -18,14 +18,16 @@
 <div class="toast hide" id="toast"></div>
 <script>
 'use strict';
-const WEB_VER = '2026-12-02a';
+const WEB_VER = '2026-12-02b';
 const PAGES = location.href.replace(/[#?].*$/, '').replace(/[^/]*$/, '');
 const DEPTS = { safety: '安全衛生', finance: '財務', hr: '人事・勞務', quality: '品質', construction: '施工・實績', general: '公司概要・總務', csr: '倫理・CSR・資安', other: '其他' };
 const TYPES = { number: '數字', yesno: '有／無', date: '日期', text: '文字', doc: '提交文件' };
 const $ = s => document.querySelector(s);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const LS = { get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} } };
-let CFG = LS.get('sh_cfg', { gas: '', key: '' }), CUR = null, FILTER = 'all', SHOW_LINKS = false, BUSY = '', POLL = null, SERVER_VER = '';
+let CFG = LS.get('sh_cfg', { gas: '', key: '' });
+if (LS.get('sh_cfg_v', '') !== 'b') { CFG.gas = ''; LS.set('sh_cfg', CFG); LS.set('sh_cfg_v', 'b'); }   // 舊版手動填的網址清掉，改用內建
+let CUR = null, FILTER = 'all', SHOW_LINKS = false, BUSY = '', POLL = null, SERVER_VER = '';
 const md = s => s ? String(s).slice(5, 16).replace('T', ' ') : '';
 function toast(t, ms) { const e = $('#toast'); e.textContent = t; e.classList.remove('hide'); clearTimeout(toast.h); toast.h = setTimeout(() => e.classList.add('hide'), ms || 2600); }
 function dl(name, data, type) { const b = data instanceof Blob ? data : new Blob([data], { type: type || 'application/octet-stream' }); const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 800); }
@@ -49,7 +51,7 @@ async function api(action, data) {
   if (!url) throw new Error('還沒設定 GAS 網址（首頁下方「設定」）');
   const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(Object.assign({ action: action, key: CFG.key }, data || {})) });
   const j = await r.json();
-  if (!j.ok) { const e = new Error(j.error || '失敗'); e.auth = j.auth === false; throw e; }
+  if (!j.ok) { const e = new Error(j.error || '失敗'); e.auth = j.auth === false; if (e.auth && action !== 'ping') { CFG.key = ''; LS.set('sh_cfg', CFG); LOGIN_ERR = '密碼不對'; setTimeout(renderLogin, 0); } throw e; }
   if (j.ver) SERVER_VER = j.ver;
   return j;
 }
@@ -71,16 +73,33 @@ function route() {
 function render() { location.hash.startsWith('#s/') && CUR ? renderSurvey() : renderBar(); }
 
 /* ===== 首頁 ===== */
+let LOGIN_ERR = '';
+function renderLogin() {
+  $('#bar').classList.add('hide');
+  $('#app').innerHTML = head('問卷工具') + `<div class="card sum"><div>🔒 請輸入後台密碼</div>
+   <input type="password" id="lk" autocomplete="current-password" placeholder="ADMIN_KEY" style="margin-top:8px" onkeydown="if(event.key==='Enter')login()">
+   ${LOGIN_ERR ? `<div class="bad" style="font-size:15px;margin-top:6px">⚠ ${esc(LOGIN_ERR)}，請重新輸入</div>` : ''}
+   <div class="row" style="margin-top:10px"><button class="pri" onclick="login()">登入</button></div></div>`;
+  setTimeout(() => { const e = $('#lk'); if (e) e.focus(); }, 50);
+}
+async function login() {
+  const k = $('#lk').value.trim(); if (!k) return;
+  CFG.key = k;
+  try { await api('ping'); LOGIN_ERR = ''; LS.set('sh_cfg', CFG); toast('登入成功'); route(); }
+  catch (e) { CFG.key = ''; LOGIN_ERR = e.auth ? '密碼不對' : e.message; renderLogin(); }
+}
+function logout() { CFG.key = ''; LS.set('sh_cfg', CFG); LOGIN_ERR = ''; location.hash = ''; renderLogin(); }
 async function renderHome() {
+  if (!CFG.key) return renderLogin();
   $('#bar').classList.add('hide');
   $('#app').innerHTML = head('問卷工具') + `<div id="hl" class="card muted">讀取中…</div>
   <div class="row"><a class="btn pri" href="#new">＋ 新問卷</a></div>
-  <div class="card"><details ${CFG.key ? '' : 'open'}><summary><b>設定</b></summary>
-   <label class="f">GAS 網址（/exec 結尾，空白＝用預設）</label><input type="url" id="cg" value="${esc(CFG.gas)}" placeholder="https://script.google.com/macros/s/…/exec">
-   <label class="f">後台密碼（GAS 指令碼屬性 ADMIN_KEY）</label><input type="password" id="ck" value="${esc(CFG.key)}">
-   <div class="row" style="margin-top:10px"><button class="pri" onclick="saveCfg()">儲存</button><button onclick="testConn()">測試連線（Gemini／Notion）</button></div>
-   <div id="cr" class="muted" style="margin-top:8px"></div></details></div>`;
-  if (!CFG.key) { $('#hl').innerHTML = '請先在下面「設定」填密碼'; return; }
+  <div class="card"><details><summary><b>設定</b></summary>
+   <div class="row" style="margin-top:6px"><button onclick="testConn()">測試連線（Gemini／Notion）</button><button onclick="logout()">登出／換密碼</button></div>
+   <div id="cr" class="muted" style="margin-top:8px"></div>
+   <details style="margin-top:8px"><summary class="muted">進階：GAS 網址（平常不用改）</summary>
+   <input type="url" id="cg" value="${esc(CFG.gas)}" placeholder="空白＝用內建網址">
+   <div class="row" style="margin-top:8px"><button onclick="CFG.gas=$('#cg').value.trim();LS.set('sh_cfg',CFG);toast('已儲存');renderHome()">儲存</button></div></details></details></div>`;
   try {
     const j = await api('list');
     const L = j.list;
@@ -99,7 +118,6 @@ function head(t, back) {
   return `<div class="top"><div>${back ? '<a href="#">← 問卷列表</a>' : ''}<h1>${esc(t)}</h1></div>
   <div class="row"><span class="ver">${verText()}</span><button class="sm" onclick="checkUpdate()">更新版本</button></div></div>`;
 }
-function saveCfg() { CFG = { gas: $('#cg').value.trim(), key: $('#ck').value.trim() }; LS.set('sh_cfg', CFG); toast('已儲存'); renderHome(); }
 async function testConn() {
   $('#cr').textContent = '測試中…';
   try { const j = await api('ping'); $('#cr').innerHTML = `伺服器 ${esc(j.ver)}<br>Gemini：${esc(j.gemini)}<br>Notion：${esc(j.notion)}<br><a href="${esc(j.folder)}" target="_blank">資料存放的 Drive 資料夾</a>`; }

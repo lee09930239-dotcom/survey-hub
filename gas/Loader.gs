@@ -7,22 +7,24 @@
  */
 const GH = { repo: 'lee09930239-dotcom/survey-hub', path: 'src/Code.gs', ttl: 300 };
 let APP_ = null;
+var LOADER_V = 2;   // 2：支援背景讀取（workAll）
 
 function doPost(e) { return app_().doPost(e); }
 function doGet() {
   return HtmlService.createHtmlOutput('<meta name="viewport" content="width=device-width,initial-scale=1"><p style="font:16px sans-serif;padding:20px">問卷工具：<a href="https://lee09930239-dotcom.github.io/survey-hub/" target="_top">https://lee09930239-dotcom.github.io/survey-hub/</a></p>');
 }
 function setup() { return app_().setup(); }
+function workAll() { return app_().workAll(); }   // 背景讀取用，自動執行
 function refreshCode() { CacheService.getScriptCache().remove('SRC'); APP_ = null; app_(); console.log('OK：已重新從 GitHub 讀取程式，版本 ' + APP_.ver); }
 
 // 不會被執行：讓 Google 一次給齊 GitHub 上程式要用的權限
 function permissions_() {
   DriveApp.getRootFolder(); DriveApp.createFolder(''); UrlFetchApp.fetch(''); LockService.getScriptLock(); CacheService.getScriptCache();
-  ContentService.createTextOutput(''); Utilities.getUuid();
+  ContentService.createTextOutput(''); Utilities.getUuid(); ScriptApp.getProjectTriggers();
 }
 
 function app_() {
-  if (!APP_) APP_ = new Function(src_() + '\n;return { doPost: doPost, setup: setup, ver: SERVER_VER };')();
+  if (!APP_) APP_ = new Function(src_() + '\n;return { doPost: doPost, setup: setup, workAll: workAll, ver: SERVER_VER };')();
   return APP_;
 }
 function src_() {

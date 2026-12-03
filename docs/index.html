@@ -18,7 +18,7 @@
 <div class="toast hide" id="toast"></div>
 <script>
 'use strict';
-const WEB_VER = '2026-12-03c';
+const WEB_VER = '2026-12-03d';
 const PAGES = location.href.replace(/[#?].*$/, '').replace(/[^/]*$/, '');
 const DEPTS = { safety: '安全衛生', finance: '財務', hr: '人事・勞務', quality: '品質', construction: '施工・實績', general: '公司概要・總務', csr: '倫理・CSR・資安', other: '其他' };
 const TYPES = { number: '數字', yesno: '有／無', date: '日期', text: '文字', doc: '提交文件' };
@@ -27,6 +27,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&a
 const LS = { get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} } };
 let CFG = LS.get('sh_cfg', { gas: '', key: '' });
 if (LS.get('sh_cfg_v', '') !== 'b') { CFG.gas = ''; LS.set('sh_cfg', CFG); LS.set('sh_cfg_v', 'b'); }   // 舊版手動填的網址清掉，改用內建
+let POLLN = 0, NUDGE = 0;
 let CUR = null, FILTER = 'all', SHOW_LINKS = false, BUSY = '', POLL = null, SERVER_VER = '';
 const md = s => s ? String(s).slice(5, 16).replace('T', ' ') : '';
 function toast(t, ms) { const e = $('#toast'); e.textContent = t; e.classList.remove('hide'); clearTimeout(toast.h); toast.h = setTimeout(() => e.classList.add('hide'), ms || 2600); }
@@ -68,7 +69,7 @@ function route() {
   const h = location.hash;
   if (h === '#new') return renderNew();
   const m = h.match(/^#s\/(\w+)/);
-  if (m) { openSurvey(m[1]); POLL = setInterval(() => { if (!document.hidden && !BUSY && CUR) poll(); }, 30000); return; }
+  if (m) { openSurvey(m[1]); POLL = setInterval(() => { if (!document.hidden && !BUSY && CUR && (jobOn() || ++POLLN % 3 === 0)) poll(); }, 10000); return; }
   renderHome();
 }
 function render() { location.hash.startsWith('#s/') && CUR ? renderSurvey() : renderBar(); }
@@ -109,7 +110,7 @@ async function renderHome() {
       <div>部門回覆 <b>${L.reduce((a, s) => a + s.replied, 0)}</b> 題，已寫入 Notion <b>${L.reduce((a, s) => a + s.confirmed, 0)}</b> 題</div></div>` +
       (L.map(s => `<a class="card" style="display:block;text-decoration:none;color:inherit" href="#s/${s.id}">
         <div class="top"><b>${s.test ? '🧪 ' : ''}${esc(s.name || '（未命名）')}</b><span class="muted">${esc(s.customer || '')}${s.deadline ? '・截止 ' + esc(s.deadline) : ''}<button class="sm bad" style="margin-left:8px;min-height:36px" onclick="event.preventDefault();event.stopPropagation();delFromList('${s.id}',this)">🗑 刪除</button></span></div>
-        <div class="muted">題目 ${s.total}・回覆 ${s.replied}・寫入 Notion ${s.confirmed}</div>
+        <div class="muted">${s.job && s.job.state !== 'done' ? `🤖 AI 讀取中 ${s.job.done}/${s.job.total} 段・` : ''}題目 ${s.total}・回覆 ${s.replied}・寫入 Notion ${s.confirmed}</div>
         <div class="bar"><i style="width:${s.total ? Math.round(s.replied / s.total * 100) : 0}%"></i></div></a>`).join('') || '<div class="card muted">還沒有問卷，按「＋ 新問卷」開始</div>');
     $('.ver').textContent = verText();
   } catch (e) { $('#hl').innerHTML = '<span class="bad">' + esc(e.message) + '</span>'; }
@@ -227,29 +228,23 @@ async function startRead() {
   $('#go').disabled = true;
   await run('讀取中', async () => {
     const s = (await api('save', { survey: { name, customer: $('#nc').value.trim(), deadline: $('#nd').value, test: $('#nt').checked } })).survey;
-    const items = [], meta = [];
+    const parts = [], meta = [];
     for (let i = 0; i < files.length; i++) {
       const f = files[i], idx = NEWFILES.indexOf(f), st = t => { f.st = t; const e = $('#fs' + idx); if (e) e.textContent = t; $('#np').textContent = `${i + 1}/${files.length}：${t}`; };
       try {
         const m = { name: f.name, kind: f.kind };
         if (f.kind === 'xlsx' || f.kind === 'docx') { st('上傳原檔…'); try { m.fileId = (await api('uploadOrig', { id: s.id, name: f.name.split('/').pop(), b64: b64(f.buf), mime: f.kind === 'xlsx' ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' })).fileId; } catch (e) { m.upErr = e.message; } }
-        let parts;
-        if (f.kind === 'pdf') { if (f.buf.byteLength > 15e6) throw new Error('PDF 超過 15MB'); parts = [{ name: f.name, b64: b64(f.buf), mime: 'application/pdf' }]; }
-        else parts = chunks(f.kind === 'docx' ? await docxText(f.buf) : await xlsxText(f.buf)).map(t => ({ name: f.name, text: t }));
-        const got = [], bad = [];
-        for (let c = 0; c < parts.length; c++) {
-          st('AI 讀取中…' + (parts.length > 1 ? `（${c + 1}/${parts.length} 段）` : ''));
-          let r = null;
-          for (let tries = 0; tries < 2 && !r; tries++) { try { r = (await api('extract', parts[c])).items; } catch (e) { if (tries) bad.push(e.message); } }
-          if (r) got.push(...r);
-        }
-        if (!got.length && bad.length) throw new Error(bad[0]);
-        got.forEach(x => { x.src.fi = meta.length; });
-        items.push(...got); meta.push(m); st('✓ ' + got.length + ' 項' + (bad.length ? `（${bad.length} 段失敗）` : '') + (m.upErr ? '（原檔沒存到，之後不能填回）' : ''));
+        st('整理內容…');
+        if (f.kind === 'pdf') { if (f.buf.byteLength > 15e6) throw new Error('PDF 超過 15MB'); parts.push({ name: f.name, fi: meta.length, b64: b64(f.buf), mime: 'application/pdf' }); }
+        else chunks(f.kind === 'docx' ? await docxText(f.buf) : await xlsxText(f.buf)).forEach(t => parts.push({ name: f.name, fi: meta.length, text: t }));
+        meta.push(m); st('✓ 已上傳' + (m.upErr ? '（原檔沒存到，之後不能填回）' : ''));
       } catch (e) { st('⚠ ' + e.message); }
     }
-    if (!items.length) throw new Error('沒有讀到任何項目');
-    await api('save', { survey: { id: s.id, files: meta, items } });
+    if (!parts.length) throw new Error('沒有可以讀的檔案');
+    await api('save', { survey: { id: s.id, files: meta } });
+    await api('queue', { id: s.id, parts });
+    api('work', { id: s.id }).catch(() => {});   // 不用等：伺服器自己慢慢讀
+    toast('已上傳，AI 在伺服器上讀取中，可以關掉手機', 6000);
     location.hash = '#s/' + s.id;
   });
 }
@@ -262,12 +257,25 @@ async function openSurvey(id) {
   try { CUR = (await api('get', { id })).survey; FINALS = LS.get('sh_final_' + id, {}); renderSurvey(); }
   catch (e) { $('#app').innerHTML = head('問卷', true) + '<div class="card bad">' + esc(e.message) + '</div>'; }
 }
-async function poll() { try { const j = await api('get', { id: CUR.id, rev: CUR.updated }); if (!j.same) { const before = CUR.items.filter(i => i.reply).length; CUR = j.survey; const n = CUR.items.filter(i => i.reply).length - before; if (n > 0) toast('📨 收到新回覆 ' + n + ' 題'); renderSurvey(); } } catch (e) {} }
+async function poll() { try { if (jobOn()) nudge(); const j = await api('get', { id: CUR.id, rev: CUR.updated }); if (!j.same) { const before = CUR.items.filter(i => i.reply).length; CUR = j.survey; const n = CUR.items.filter(i => i.reply).length - before; if (n > 0) toast('📨 收到新回覆 ' + n + ' 題'); renderSurvey(); } } catch (e) {} }
 const live = () => CUR.items.filter(i => !i.off);
+function jobOn() { return CUR && CUR.job && CUR.job.state !== 'done'; }
+function nudge() {
+  const j = CUR.job, stale = !j.beat || Date.now() - new Date(j.beat).getTime() > 120000;
+  if ((j.state !== 'running' || stale) && Date.now() - NUDGE > 120000) { NUDGE = Date.now(); api('work', { id: CUR.id }).catch(() => {}); }
+}
+function jobHtml() {
+  if (!CUR.job) return '';
+  const j = CUR.job;
+  if (j.state === 'done') return j.errs && j.errs.length ? `<div class="card warn">⚠ AI 有 ${j.errs.length} 段沒讀到：${esc(j.errs.join('；'))}</div>` : '';
+  return `<div class="card" style="border-left:5px solid var(--acc)"><b>🤖 AI 讀取中 ${j.done} / ${j.total} 段</b><div class="bar" style="margin-top:6px"><i style="width:${Math.round(j.done / j.total * 100)}%"></i></div>
+   <div class="muted">在伺服器上讀，可以關掉手機或切到別的 App，讀完再回來看。已讀到的題目會先出現在下面。</div>${j.errs && j.errs.length ? `<div class="warn">⚠ ${esc(j.errs.join('；'))}</div>` : ''}</div>`;
+}
 function answerOf(i) { return FINALS[i.k] != null ? FINALS[i.k] : (i.final || (i.ai && i.ai.v) || (!i.reply || (!i.reply.change && !i.reply.v) ? (i.pre && i.pre.v) : '') || (i.reply && i.reply.v) || ''); }
 function stateOf(i) { return i.notionDone && answerOf(i) === i.final ? 'done' : i.reply ? (i.ai ? 'ai' : 'replied') : 'wait'; }
 function nextStep() {
   const L = live();
+  if (jobOn()) return { t: '等 AI 讀完（可以先關掉）', b: '' };
   if (!CUR.prefilled) return { t: '用 Notion 資料庫預填答案', b: '<button class="pri" onclick="doPrefill()">🔎 用 Notion 預填</button>' };
   if (!L.some(i => i.reply)) return { t: '把連結發給各部門', b: '<button class="pri" onclick="SHOW_LINKS=true;renderSurvey();$(\'#links\').scrollIntoView()">🔗 發連結</button>' };
   if (L.some(i => i.reply && !i.ai)) return { t: '有新回覆，讓 AI 整理', b: '<button class="pri" onclick="doNormalize()">✨ AI 整理回覆</button>' };
@@ -289,7 +297,8 @@ function renderSurvey() {
   const nSure = L.filter(i => i.pre && i.pre.v && i.pre.sure !== false).length, nUnsure = L.filter(i => i.pre && i.pre.v && i.pre.sure === false).length, nBlank = L.filter(i => !(i.pre && i.pre.v)).length, nRep = L.filter(i => i.reply).length, nDone = L.filter(i => i.notionDone).length, nFlag = L.filter(i => i.ai && i.ai.flag).length;
   const shown = L.filter(i => FILTER === 'all' || i.dept === FILTER || (FILTER === 'pre' && i.pre && i.pre.v) || (FILTER === 'blank' && !(i.pre && i.pre.v)) || (FILTER === 'wait' && !i.reply && i.need) || (FILTER === 'rep' && i.reply && !i.notionDone) || (FILTER === 'flag' && i.ai && i.ai.flag));
   const depts = Object.keys(DEPTS).filter(d => by[d]);
-  let html = head(CUR.name || '問卷', true) + (CUR.test ? '<div class="card" style="background:#fff3cd;color:#6b5200;font-weight:600">🧪 測試問卷：按「寫入 Notion」只會顯示會寫什麼，不會真的寫進去</div>' : '') + `<div class="muted">${esc(CUR.customer || '')}${CUR.deadline ? '・截止 ' + esc(CUR.deadline) : ''}</div>
+  if (jobOn()) nudge();
+  let html = head(CUR.name || '問卷', true) + jobHtml() + (CUR.test ? '<div class="card" style="background:#fff3cd;color:#6b5200;font-weight:600">🧪 測試問卷：按「寫入 Notion」只會顯示會寫什麼，不會真的寫進去</div>' : '') + `<div class="muted">${esc(CUR.customer || '')}${CUR.deadline ? '・截止 ' + esc(CUR.deadline) : ''}</div>
   <div class="card sum">
    <div>📋 全部 <b>${L.length}</b> 題</div>
    ${CUR.prefilled ? `<div>📚 Notion 已預填 <b class="ok">${nSure}</b> 題（部門只要確認）</div>

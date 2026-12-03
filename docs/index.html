@@ -18,7 +18,7 @@
 <div class="toast hide" id="toast"></div>
 <script>
 'use strict';
-const WEB_VER = '2026-12-03a';
+const WEB_VER = '2026-12-03b';
 const PAGES = location.href.replace(/[#?].*$/, '').replace(/[^/]*$/, '');
 const DEPTS = { safety: '安全衛生', finance: '財務', hr: '人事・勞務', quality: '品質', construction: '施工・實績', general: '公司概要・總務', csr: '倫理・CSR・資安', other: '其他' };
 const TYPES = { number: '數字', yesno: '有／無', date: '日期', text: '文字', doc: '提交文件' };
@@ -107,7 +107,7 @@ async function renderHome() {
       <div>📋 問卷 <b>${L.length}</b> 份</div>
       <div>部門回覆 <b>${L.reduce((a, s) => a + s.replied, 0)}</b> 題，已寫入 Notion <b>${L.reduce((a, s) => a + s.confirmed, 0)}</b> 題</div></div>` +
       (L.map(s => `<a class="card" style="display:block;text-decoration:none;color:inherit" href="#s/${s.id}">
-        <div class="top"><b>${esc(s.name || '（未命名）')}</b><span class="muted">${esc(s.customer || '')}${s.deadline ? '・截止 ' + esc(s.deadline) : ''}<button class="sm bad" style="margin-left:8px;min-height:36px" onclick="event.preventDefault();event.stopPropagation();delFromList('${s.id}',this)">🗑 刪除</button></span></div>
+        <div class="top"><b>${s.test ? '🧪 ' : ''}${esc(s.name || '（未命名）')}</b><span class="muted">${esc(s.customer || '')}${s.deadline ? '・截止 ' + esc(s.deadline) : ''}<button class="sm bad" style="margin-left:8px;min-height:36px" onclick="event.preventDefault();event.stopPropagation();delFromList('${s.id}',this)">🗑 刪除</button></span></div>
         <div class="muted">題目 ${s.total}・回覆 ${s.replied}・寫入 Notion ${s.confirmed}</div>
         <div class="bar"><i style="width:${s.total ? Math.round(s.replied / s.total * 100) : 0}%"></i></div></a>`).join('') || '<div class="card muted">還沒有問卷，按「＋ 新問卷」開始</div>');
     $('.ver').textContent = verText();
@@ -148,6 +148,7 @@ function renderNew() {
    <div class="grid2"><div><label class="f">問卷名稱</label><input type="text" id="nn" placeholder="例：2026 協力會社審查"></div>
    <div><label class="f">客戶</label><input type="text" id="nc" placeholder="例：Air Liquide"></div></div>
    <label class="f">回覆期限</label><input type="date" id="nd" style="max-width:220px">
+   <label style="display:flex;gap:8px;align-items:center;margin-top:10px;min-height:44px"><input type="checkbox" id="nt">🧪 測試用（不會寫入 Notion）</label>
    <label class="f">客戶的文件（可以整包 zip，或一次選多個 PDF／Word／Excel）</label>
    <div class="drop" id="drop">拖到這裡，或 <label class="btn">選擇檔案<input type="file" id="nf" multiple hidden accept=".zip,.pdf,.docx,.xlsx,.xlsm,.xls,.csv"></label></div>
    <div id="fl" style="margin-top:8px"></div>
@@ -214,7 +215,7 @@ async function startRead() {
   const files = NEWFILES.filter(f => ['pdf', 'docx', 'xlsx', 'xls'].includes(f.kind));
   $('#go').disabled = true;
   await run('讀取中', async () => {
-    const s = (await api('save', { survey: { name, customer: $('#nc').value.trim(), deadline: $('#nd').value } })).survey;
+    const s = (await api('save', { survey: { name, customer: $('#nc').value.trim(), deadline: $('#nd').value, test: $('#nt').checked } })).survey;
     const items = [], meta = [];
     for (let i = 0; i < files.length; i++) {
       const f = files[i], idx = NEWFILES.indexOf(f), st = t => { f.st = t; const e = $('#fs' + idx); if (e) e.textContent = t; $('#np').textContent = `${i + 1}/${files.length}：${t}`; };
@@ -271,7 +272,7 @@ function renderSurvey() {
   const nSure = L.filter(i => i.pre && i.pre.v && i.pre.sure !== false).length, nUnsure = L.filter(i => i.pre && i.pre.v && i.pre.sure === false).length, nBlank = L.filter(i => !(i.pre && i.pre.v)).length, nRep = L.filter(i => i.reply).length, nDone = L.filter(i => i.notionDone).length, nFlag = L.filter(i => i.ai && i.ai.flag).length;
   const shown = L.filter(i => FILTER === 'all' || i.dept === FILTER || (FILTER === 'pre' && i.pre && i.pre.v) || (FILTER === 'blank' && !(i.pre && i.pre.v)) || (FILTER === 'wait' && !i.reply && i.need) || (FILTER === 'rep' && i.reply && !i.notionDone) || (FILTER === 'flag' && i.ai && i.ai.flag));
   const depts = Object.keys(DEPTS).filter(d => by[d]);
-  let html = head(CUR.name || '問卷', true) + `<div class="muted">${esc(CUR.customer || '')}${CUR.deadline ? '・截止 ' + esc(CUR.deadline) : ''}</div>
+  let html = head(CUR.name || '問卷', true) + (CUR.test ? '<div class="card" style="background:#fff3cd;color:#6b5200;font-weight:600">🧪 測試問卷：按「寫入 Notion」只會顯示會寫什麼，不會真的寫進去</div>' : '') + `<div class="muted">${esc(CUR.customer || '')}${CUR.deadline ? '・截止 ' + esc(CUR.deadline) : ''}</div>
   <div class="card sum">
    <div>📋 全部 <b>${L.length}</b> 題</div>
    ${CUR.prefilled ? `<div>📚 Notion 已預填 <b class="ok">${nSure}</b> 題（部門只要確認）</div>
@@ -285,6 +286,7 @@ function renderSurvey() {
    <button onclick="SHOW_LINKS=!SHOW_LINKS;renderSurvey()">🔗 發連結</button>
    <button onclick="doNormalize()" ${L.some(i => i.reply) ? '' : 'disabled'}>✨ AI 整理回覆</button>
    <button onclick="doConfirm()">✅ 寫入 Notion（${L.filter(i => FINALS['c_' + i.k]).length}）</button>
+   ${CUR.lastWrite && CUR.lastWrite.list && CUR.lastWrite.list.length ? `<button onclick="doUndo()">↩ 復原上次寫入（${CUR.lastWrite.list.length}）</button>` : ''}
    <button onclick="exportXlsx()">📊 匯出 Excel</button>
    <button onclick="poll()">🔄</button></div>
    <div id="links" class="${SHOW_LINKS ? '' : 'hide'}" style="margin-top:10px">${linksHtml(depts, by)}</div></div>
@@ -298,7 +300,7 @@ function renderSurvey() {
     html += itemHtml(i);
   });
   html += `<div class="row" style="margin-top:8px"><button onclick="addItem()">＋ 新增一項</button></div>` + fillHtml() +
-   `<div class="card"><details><summary>其他</summary><div class="row"><button onclick="editMeta()">改名稱／期限</button><button onclick="closeSurvey()">${CUR.closed ? '重新開放收件' : '停止收件（連結失效）'}</button><button onclick="delSurvey()" class="bad">刪除問卷</button></div></details></div>`;
+   `<div class="card"><details><summary>其他</summary><div class="row"><button onclick="editMeta()">改名稱／期限</button><button onclick="toggleTest()">${CUR.test ? '取消測試模式' : '🧪 設為測試問卷'}</button><button onclick="closeSurvey()">${CUR.closed ? '重新開放收件' : '停止收件（連結失效）'}</button><button onclick="delSurvey()" class="bad">刪除問卷</button></div></details></div>`;
   $('#app').innerHTML = html;
   renderBar();
 }
@@ -365,15 +367,47 @@ function doNormalize() { run('AI 整理回覆中', async () => { const j = await
 function doConfirm() {
   const ks = live().filter(i => FINALS['c_' + i.k]);
   if (!ks.length) { toast('先在題目下面勾「確認」'); return; }
-  const diff = ks.filter(i => i.pre && i.pre.notionId && i.pre.old && i.pre.old !== answerOf(i)).length;
-  if (!confirm(`寫入 Notion ${ks.length} 題？\n・新增 ${ks.filter(i => !(i.pre && i.pre.notionId)).length} 題\n・更新 ${ks.length - ks.filter(i => !(i.pre && i.pre.notionId)).length} 題（其中 ${diff} 題答案有改，舊答案會留在備註）`)) return;
-  run('寫入 Notion', async () => {
-    const finals = {}; ks.forEach(i => finals[i.k] = answerOf(i));
-    const j = await api('confirm', { id: CUR.id, keys: ks.map(i => i.k), finals });
-    CUR = j.survey; ks.forEach(i => { delete FINALS['c_' + i.k]; delete FINALS[i.k]; }); LS.set(dirtyKey(), FINALS);
-    toast('已寫入 ' + j.n + ' 題' + (j.errors.length ? '；失敗：' + j.errors.join('、') : ''), j.errors.length ? 8000 : 3000);
+  const finals = {}; ks.forEach(i => finals[i.k] = answerOf(i));
+  run('讀取 Notion 現在的答案', async () => {
+    const j = await api('preview', { id: CUR.id, keys: ks.map(i => i.k), finals });
+    showPreview(j.list, finals);
   });
 }
+function shrunk(x) { return x.oldA && x.v && x.v.length < x.oldA.length * 0.5; }
+function showPreview(list, finals) {
+  const test = CUR.test, nBad = list.filter(shrunk).length;
+  const rows = list.map(x => `<div class="item" style="${shrunk(x) ? 'border-color:var(--bad)' : ''}">
+    <label style="display:flex;gap:8px;align-items:flex-start"><input type="checkbox" class="pv" value="${x.k}" ${shrunk(x) ? '' : 'checked'} style="margin-top:4px">
+    <span><span class="qno">${esc(x.no || '')}</span><b>${esc(x.title)}</b>${x.isNew ? ' <span class="tag">新增</span>' : ''}${shrunk(x) ? ' <span class="tag need">答案變短很多，請確認</span>' : ''}</span></label>
+    ${x.isNew ? '' : `<div class="box">Notion 現在：${esc(x.oldA || '（空白）')}</div>`}
+    <div class="box pre">${x.isNew ? '新增：' : '改成：'}${esc(x.v)}</div></div>`).join('');
+  const m = document.createElement('div'); m.id = 'pvm';
+  m.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:20;overflow:auto;padding:calc(env(safe-area-inset-top) + 44px) 12px 40px';
+  m.innerHTML = `<div class="wrap"><div class="card">
+    <h2 style="margin-top:0">${test ? '🧪 測試：以下是「會寫入」的內容（不會真的寫）' : '寫入 Notion 前確認'}</h2>
+    <div class="muted">共 ${list.length} 題：新增 ${list.filter(x => x.isNew).length}・更新 ${list.filter(x => !x.isNew).length}${nBad ? `　<span class="bad">⚠ ${nBad} 題答案變短很多，預設不勾</span>` : ''}。舊答案會留在備註，寫錯可以按「↩ 復原上次寫入」。</div>
+    ${rows}
+    <div class="row" style="margin-top:12px;justify-content:flex-end"><button onclick="$('#pvm').remove()">取消</button>
+    ${test ? '' : '<button class="pri" id="pvgo">✅ 寫入勾選的題目</button>'}</div></div></div>`;
+  document.body.appendChild(m);
+  if (!test) $('#pvgo').onclick = () => {
+    const keys = [...document.querySelectorAll('.pv:checked')].map(x => x.value);
+    if (!keys.length) { toast('沒有勾任何題目'); return; }
+    m.remove();
+    run('寫入 Notion', async () => {
+      const f = {}; keys.forEach(k => f[k] = finals[k]);
+      const j = await api('confirm', { id: CUR.id, keys, finals: f });
+      CUR = j.survey; keys.forEach(k => { delete FINALS['c_' + k]; delete FINALS[k]; }); LS.set(dirtyKey(), FINALS);
+      toast('已寫入 ' + j.n + ' 題' + (j.errors.length ? '；失敗：' + j.errors.join('、') : ''), j.errors.length ? 8000 : 3000);
+    });
+  };
+}
+function doUndo() {
+  const L = CUR.lastWrite.list;
+  if (!confirm(`把上次寫入的 ${L.length} 題改回原狀？\n・更新的 ${L.filter(x => !x.created).length} 題：改回舊答案\n・新增的 ${L.filter(x => x.created).length} 題：移到 Notion 垃圾桶`)) return;
+  run('復原中', async () => { const j = await api('undo', { id: CUR.id }); CUR = j.survey; toast('已復原 ' + j.n + ' 題' + (j.errors.length ? '；失敗：' + j.errors.join('、') : ''), 5000); });
+}
+function toggleTest() { run('儲存', async () => { CUR = (await api('save', { survey: { id: CUR.id, test: !CUR.test } })).survey; toast(CUR.test ? '已設為測試問卷' : '已取消測試模式'); }); }
 
 /* ===== 匯出、填回客戶檔案 ===== */
 function fillHtml() {

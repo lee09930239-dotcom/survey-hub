@@ -4,7 +4,7 @@
  *   選填：NOTION_DB（問卷資料庫 ID）、GEMINI_MODEL、DATA_FOLDER（自動建立）
  * 資料：Google Drive「問卷工具資料」資料夾（每份問卷一個 JSON＋客戶原始檔）
  */
-const SERVER_VER = '2026-12-03a';
+const SERVER_VER = '2026-12-03b';
 const DEFAULT_NOTION_DB = '429b79df8eac8166a6f5c0fc4910d680';
 const DEPTS = { safety: '安全衛生', finance: '財務', hr: '人事・勞務', quality: '品質', construction: '施工・實績', general: '公司概要・總務', csr: '倫理・CSR・資安', other: '其他' };
 const DEPT_TO_NOTION = { safety: '安全衛生', finance: '財務', hr: '公司概要', quality: '品質', construction: '實績・分包', general: '公司概要', csr: '倫理・CSR', other: '手續・其他' };
@@ -18,7 +18,7 @@ function doPost(e) {
     if (pub[p.action]) return out_(pub[p.action](p));
     if (!prop_('ADMIN_KEY') || p.key !== prop_('ADMIN_KEY')) return out_({ ok: false, error: '密碼不對', auth: false });
     const adm = { ping: ping_, list: list_, get: get_, save: save_, del: del_, uploadOrig: uploadOrig_, getOrig: getOrig_,
-      extract: extract_, prefill: prefill_, normalize: normalize_, confirm: confirm_ };
+      extract: extract_, prefill: prefill_, normalize: normalize_, confirm: confirm_, preview: preview_, undo: undo_ };
     if (!adm[p.action]) return out_({ ok: false, error: '沒有這個功能：' + p.action });
     return out_(adm[p.action](p));
   } catch (err) {
@@ -51,7 +51,7 @@ function withLock_(fn) { const l = LockService.getScriptLock(); l.waitLock(20000
 function summary_(s) {
   const it = s.items.filter(i => !i.off), by = {};
   it.forEach(i => { const d = by[i.dept] = by[i.dept] || { t: 0, r: 0, need: 0 }; d.t++; if (i.reply) d.r++; if (i.need) d.need++; });
-  return { id: s.id, name: s.name, customer: s.customer, deadline: s.deadline, updated: s.updated, total: it.length,
+  return { id: s.id, name: s.name, customer: s.customer, deadline: s.deadline, updated: s.updated, total: it.length, test: !!s.test,
     replied: it.filter(i => i.reply).length, confirmed: it.filter(i => i.notionDone).length, need: it.filter(i => i.need).length, by: by };
 }
 
@@ -79,7 +79,7 @@ function save_(p) {
     let s;
     if (!n.id) s = { id: rid_(8), created: now_(), tokens: {}, files: [], items: [] };
     else s = load_(n.id);
-    ['name', 'customer', 'deadline', 'files', 'closed'].forEach(k => { if (n[k] !== undefined) s[k] = n[k]; });
+    ['name', 'customer', 'deadline', 'files', 'closed', 'test'].forEach(k => { if (n[k] !== undefined) s[k] = n[k]; });
     if (Array.isArray(n.items)) {
       const old = {}; s.items.forEach(i => old[i.k] = i);
       s.items = n.items.map(i => {
@@ -245,7 +245,8 @@ ${chunk.map(i => JSON.stringify({ k: i.k, 題目: i.title, 說明: i.detail || '
 
 /* ---------- 確認 → 寫入 Notion ---------- */
 function confirm_(p) {
-  const s = load_(p.id), keys = p.keys || [], fin = p.finals || {}, done = [], errs = [];
+  const s = load_(p.id), keys = p.keys || [], fin = p.finals || {}, done = [], errs = [], log = [];
+  if (s.test) return { ok: false, error: '🧪 這是測試問卷，不會寫入 Notion' };
   const today = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd');
   s.items.forEach(i => {
     if (keys.indexOf(i.k) < 0) return;
@@ -258,6 +259,9 @@ function confirm_(p) {
       if (i.pre && i.pre.notionId) {
         const page = notion_('pages/' + i.pre.notionId, 'get');
         const oldA = txt_(page.properties['標準答案']), oldM = txt_(page.properties['備註']);
+        log.push({ id: i.pre.notionId, k: i.k, title: i.title, old: { '標準答案': oldA, '備註': oldM, '狀態': txt_(page.properties['狀態']),
+          '提交日': page.properties['提交日'] && page.properties['提交日'].date ? page.properties['提交日'].date.start : '',
+          '來源客戶': (page.properties['來源客戶'] && page.properties['來源客戶'].multi_select || []).map(x => x.name) } });
         const cust = (page.properties['來源客戶'] && page.properties['來源客戶'].multi_select || []).map(x => ({ name: x.name }));
         if (s.customer && !cust.some(x => x.name === s.customer)) cust.push({ name: String(s.customer).slice(0, 90).replace(/,/g, ' ') });
         props['來源客戶'] = { multi_select: cust };
@@ -270,6 +274,7 @@ function confirm_(p) {
         props['備註'] = { rich_text: rt_(memo + (i.zh ? ' 中文：' + i.zh : '')) };
         const pg = notion_('pages', 'post', { parent: { database_id: prop_('NOTION_DB', DEFAULT_NOTION_DB) }, properties: props });
         i.pre = Object.assign({}, i.pre || {}, { notionId: pg.id });
+        log.push({ id: pg.id, k: i.k, title: i.title, created: true });
       }
       done.push({ k: i.k, v: v, notionId: i.pre.notionId });
     } catch (e) { errs.push((i.no || i.title.slice(0, 10)) + '：' + e.message); }
@@ -277,7 +282,44 @@ function confirm_(p) {
   return withLock_(() => {
     const cur = load_(p.id), m = {}; done.forEach(d => m[d.k] = d);
     cur.items.forEach(i => { const d = m[i.k]; if (d) { i.final = d.v; i.notionDone = now_(); i.pre = Object.assign({}, i.pre || {}, { notionId: d.notionId }); } });
+    if (log.length) cur.lastWrite = { at: now_(), list: log };
     return { ok: true, survey: store_(cur), n: done.length, errors: errs };
+  });
+}
+// 寫入前對照：Notion 現在的答案 vs 要寫入的答案
+function preview_(p) {
+  const s = load_(p.id), keys = p.keys || [], fin = p.finals || {}, out = [];
+  s.items.forEach(i => {
+    if (keys.indexOf(i.k) < 0) return;
+    const v = String(fin[i.k] != null ? fin[i.k] : '').trim();
+    let oldA = '';
+    if (i.pre && i.pre.notionId) { try { oldA = txt_(notion_('pages/' + i.pre.notionId, 'get').properties['標準答案']); } catch (e) { oldA = i.pre.old || ''; } }
+    out.push({ k: i.k, no: i.no, title: i.title, isNew: !(i.pre && i.pre.notionId), oldA: oldA, v: v });
+  });
+  return { ok: true, list: out, test: !!s.test };
+}
+// 復原上次寫入：更新的改回舊值，新增的移到 Notion 垃圾桶
+function undo_(p) {
+  const s = load_(p.id), lw = s.lastWrite;
+  if (!lw || !lw.list || !lw.list.length) return { ok: false, error: '沒有可以復原的寫入' };
+  const errs = [], okK = [];
+  lw.list.forEach(x => {
+    try {
+      if (x.created) notion_('pages/' + x.id, 'patch', { archived: true });
+      else {
+        const o = x.old, props = { '標準答案': { rich_text: rt_(o['標準答案']) }, '備註': { rich_text: rt_(o['備註']) },
+          '來源客戶': { multi_select: (o['來源客戶'] || []).map(n => ({ name: n })) }, '提交日': { date: o['提交日'] ? { start: o['提交日'] } : null } };
+        if (o['狀態']) props['狀態'] = { select: { name: o['狀態'] } };
+        notion_('pages/' + x.id, 'patch', { properties: props });
+      }
+      okK.push(x.k);
+    } catch (e) { errs.push(x.title.slice(0, 12) + '：' + e.message); }
+  });
+  return withLock_(() => {
+    const cur = load_(p.id), lst = cur.lastWrite ? cur.lastWrite.list : [];
+    cur.items.forEach(i => { if (okK.indexOf(i.k) >= 0) { i.notionDone = ''; const x = lst.find(y => y.k === i.k); if (x && x.created && i.pre) delete i.pre.notionId; } });
+    cur.lastWrite = errs.length ? { at: lw.at, list: lst.filter(x => okK.indexOf(x.k) < 0) } : null;
+    return { ok: true, survey: store_(cur), n: okK.length, errors: errs };
   });
 }
 

@@ -4,7 +4,7 @@
  *   選填：NOTION_DB（問卷資料庫 ID）、GEMINI_MODEL、DATA_FOLDER（自動建立）
  * 資料：Google Drive「問卷工具資料」資料夾（每份問卷一個 JSON＋客戶原始檔）
  */
-const SERVER_VER = '2026-12-03b';
+const SERVER_VER = '2026-12-03c';
 const DEFAULT_NOTION_DB = '429b79df8eac8166a6f5c0fc4910d680';
 const DEPTS = { safety: '安全衛生', finance: '財務', hr: '人事・勞務', quality: '品質', construction: '施工・實績', general: '公司概要・總務', csr: '倫理・CSR・資安', other: '其他' };
 const DEPT_TO_NOTION = { safety: '安全衛生', finance: '財務', hr: '公司概要', quality: '品質', construction: '實績・分包', general: '公司概要', csr: '倫理・CSR', other: '手續・其他' };
@@ -18,13 +18,14 @@ function doPost(e) {
     if (pub[p.action]) return out_(pub[p.action](p));
     if (!prop_('ADMIN_KEY') || p.key !== prop_('ADMIN_KEY')) return out_({ ok: false, error: '密碼不對', auth: false });
     const adm = { ping: ping_, list: list_, get: get_, save: save_, del: del_, uploadOrig: uploadOrig_, getOrig: getOrig_,
-      extract: extract_, prefill: prefill_, normalize: normalize_, confirm: confirm_, preview: preview_, undo: undo_ };
+      extract: extract_, prefill: prefill_, normalize: normalize_, confirm: confirm_, preview: preview_, undo: undo_, queue: queue_, work: work_ };
     if (!adm[p.action]) return out_({ ok: false, error: '沒有這個功能：' + p.action });
     return out_(adm[p.action](p));
   } catch (err) {
     return out_({ ok: false, error: String(err && err.message || err) });
   }
 }
+function workAll() { try { work_({}); } catch (e) { console.log(e); } }
 function setup() { folder_(); console.log('OK 資料夾：' + folder_().getUrl() + '\n' + JSON.stringify(ping_({}))); }
 function out_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
 function prop_(k, d) { const v = PropertiesService.getScriptProperties().getProperty(k); return v == null || v === '' ? (d == null ? '' : d) : v; }
@@ -51,7 +52,7 @@ function withLock_(fn) { const l = LockService.getScriptLock(); l.waitLock(20000
 function summary_(s) {
   const it = s.items.filter(i => !i.off), by = {};
   it.forEach(i => { const d = by[i.dept] = by[i.dept] || { t: 0, r: 0, need: 0 }; d.t++; if (i.reply) d.r++; if (i.need) d.need++; });
-  return { id: s.id, name: s.name, customer: s.customer, deadline: s.deadline, updated: s.updated, total: it.length, test: !!s.test,
+  return { id: s.id, name: s.name, customer: s.customer, deadline: s.deadline, updated: s.updated, total: it.length, test: !!s.test, job: s.job ? { state: s.job.state, done: s.job.done, total: s.job.total } : null,
     replied: it.filter(i => i.reply).length, confirmed: it.filter(i => i.notionDone).length, need: it.filter(i => i.need).length, by: by };
 }
 
@@ -82,10 +83,12 @@ function save_(p) {
     ['name', 'customer', 'deadline', 'files', 'closed', 'test'].forEach(k => { if (n[k] !== undefined) s[k] = n[k]; });
     if (Array.isArray(n.items)) {
       const old = {}; s.items.forEach(i => old[i.k] = i);
+      const seen = {}; n.items.forEach(i => { if (i.k) seen[i.k] = 1; });
       s.items = n.items.map(i => {
         const o = old[i.k] || {};
         return Object.assign({}, i, { k: i.k || rid_(8), reply: o.reply || null, replies: o.replies || [], notionDone: i.notionDone || o.notionDone || '' });
       });
+      if (s.job && s.job.state !== 'done') Object.keys(old).forEach(k => { if (!seen[k] && old[k].fromJob) s.items.push(old[k]); });
     }
     Object.keys(DEPTS).forEach(d => { if (!s.tokens[d]) s.tokens[d] = rid_(16); });
     return { ok: true, survey: store_(s) };
@@ -156,6 +159,70 @@ function extract_(p) {
     src: { file: p.name, cell: String(i.cell || ''), anchor: String(i.anchor || '') }
   }));
   return { ok: true, items: items };
+}
+
+/* ---------- 背景讀取：先把文字／PDF 存到 Drive，伺服器慢慢交給 AI，手機關掉也會繼續 ---------- */
+function jobFile_(id) { const it = folder_().getFilesByName('job_' + id + '.json'); return it.hasNext() ? it.next() : null; }
+function queue_(p) {
+  const parts = (p.parts || []).map((x, i) => ({ n: i, name: x.name, fi: x.fi || 0, text: x.text || '', b64: x.b64 || '', mime: x.mime || '' }));
+  if (!parts.length) return { ok: false, error: '沒有可以讀的內容' };
+  return withLock_(() => {
+    const s = load_(p.id), old = jobFile_(p.id);
+    if (old) old.setTrashed(true);
+    folder_().createFile('job_' + p.id + '.json', JSON.stringify({ list: parts, done: [] }), 'application/json');
+    s.job = { total: parts.length, done: 0, state: 'queued', at: now_(), beat: '', errs: [] };
+    return { ok: true, survey: store_(s) };
+  });
+}
+// 處理排隊中的段落：每次最多跑 4.5 分鐘，沒做完就排下一次（或等網頁再叫一次）
+function work_(p) {
+  const t0 = Date.now();
+  const ids = p && p.id ? [p.id] : (() => { const out = [], it = folder_().getFiles(); while (it.hasNext()) { const m = it.next().getName().match(/^job_(.+)\.json$/); if (m) out.push(m[1]); } return out; })();
+  let left = 0;
+  ids.forEach(id => {
+    if (Date.now() - t0 > 240000) { left++; return; }
+    const claim = withLock_(() => {
+      const s = load_(id), jf = jobFile_(id);
+      if (!jf || !s.job || s.job.state === 'done') return null;
+      if (s.job.state === 'running' && s.job.beat && Date.now() - new Date(s.job.beat).getTime() < 100000) return null;
+      s.job.state = 'running'; s.job.beat = now_(); store_(s);
+      return JSON.parse(jf.getBlob().getDataAsString('UTF-8'));
+    });
+    if (!claim) return;
+    const doneN = {};
+    (claim.done || []).forEach(n => doneN[n] = 1);
+    for (const part of claim.list) {
+      if (doneN[part.n]) continue;
+      if (Date.now() - t0 > 270000) break;
+      let got = null, err = '';
+      for (let t = 0; t < 2 && !got; t++) { try { got = extract_(part.b64 ? { name: part.name, b64: part.b64, mime: part.mime } : { name: part.name, text: part.text }).items; } catch (e) { err = String(e.message || e); } }
+      doneN[part.n] = 1; claim.done = Object.keys(doneN).map(Number);
+      withLock_(() => {
+        const s = load_(id), jf = jobFile_(id);
+        (got || []).forEach(x => { x.src.fi = part.fi; x.fromJob = 1; s.items.push(x); });
+        s.job.done = claim.done.length; s.job.beat = now_();
+        if (!got) s.job.errs = (s.job.errs || []).concat([part.name.split('/').pop() + '：' + err]).slice(-5);
+        if (jf) jf.setContent(JSON.stringify(claim));
+        store_(s);
+      });
+    }
+    withLock_(() => {
+      const s = load_(id), jf = jobFile_(id), all = claim.list.every(x => doneN[x.n]);
+      if (all) { s.job.state = 'done'; s.job.end = now_(); if (jf) jf.setTrashed(true); s.items.forEach(i => delete i.fromJob); }
+      else { s.job.state = 'paused'; left++; }
+      store_(s);
+    });
+  });
+  if (left) later_();
+  return { ok: true, left: left };
+}
+// 新版載入器有 workAll 才能自動排下一次；舊版就等網頁打開時再接著做
+function later_() {
+  try {
+    if (typeof LOADER_V === 'undefined') return;
+    ScriptApp.getProjectTriggers().forEach(t => { if (t.getHandlerFunction() === 'workAll') ScriptApp.deleteTrigger(t); });
+    ScriptApp.newTrigger('workAll').timeBased().after(60 * 1000).create();
+  } catch (e) {}
 }
 
 /* ---------- Notion ---------- */

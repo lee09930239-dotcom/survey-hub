@@ -4,7 +4,7 @@
  *   選填：NOTION_DB（問卷資料庫 ID）、GEMINI_MODEL、DATA_FOLDER（自動建立）
  * 資料：Google Drive「問卷工具資料」資料夾（每份問卷一個 JSON＋客戶原始檔）
  */
-const SERVER_VER = '2026-12-03e';
+const SERVER_VER = '2026-12-03f';
 const DEFAULT_NOTION_DB = '429b79df8eac8166a6f5c0fc4910d680';
 const DEPTS = { safety: '安全衛生', finance: '財務', hr: '人事・勞務', quality: '品質', construction: '施工・實績', general: '公司概要・總務', csr: '倫理・CSR・資安', other: '其他' };
 const DEPT_TO_NOTION = { safety: '安全衛生', finance: '財務', hr: '公司概要', quality: '品質', construction: '實績・分包', general: '公司概要', csr: '倫理・CSR', other: '手續・其他' };
@@ -298,7 +298,7 @@ function blockText_(id, budget) {
       const v = b[b.type]; if (!v) return;
       const t = (v.rich_text || []).map(x => x.plain_text).join('');
       if (t) out += t + '\n';
-      if (b.has_children && b.type === 'toggle' && out.length < budget) { try { out += blockText_(b.id, Math.min(3000, budget - out.length)); } catch (e) {} }
+      if (b.has_children && /toggle|heading|bulleted|numbered|callout|column/.test(b.type) && out.length < budget) { try { out += blockText_(b.id, budget - out.length); } catch (e) {} }
     });
     if (!r.has_more) break; cur = r.next_cursor;
   }
@@ -310,23 +310,32 @@ function wide_(p) {
   if (!todo.length) return { ok: true, survey: s, n: 0, pages: 0 };
   // 1. 用題目的關鍵字搜尋 Notion（只看得到分享給這個整合的頁面）
   const pages = {}, qs = [];
-  todo.forEach(i => { const q = String(i.zh || i.title).replace(/[（(].*?[)）]/g, '').replace(/[?？・、，,。]/g, ' ').trim().slice(0, 20); if (q && qs.indexOf(q) < 0) qs.push(q); });
-  for (const q of qs.slice(0, 30)) {
-    if (Date.now() - t0 > 60000) break;
+  // 整句搜不到東西：先請 AI 把題目變成 2～6 字的短關鍵字（日文＋中文），再加上客戶名
+  if (s.customer) qs.push(String(s.customer).trim());
+  try {
+    const kw = gemini_([{ text: `把下面問卷題目轉成在公司 Notion（會議紀錄、案件進度，日文中文混用）裡搜尋用的短關鍵字。每題 1～2 個，2～6 個字的名詞（例：労働災害、總工時、ISO、資本金、決算、保険、協力会社、安全教育），日文和中文都要。總共最多 40 個，不要重複。
+只回 JSON：{"kw":["",""]}
+${todo.map(i => '- ' + i.title + (i.zh ? '（' + i.zh + '）' : '')).join('\n')}` }]);
+    (kw.kw || []).forEach(k => { k = String(k || '').trim(); if (k && k.length <= 12 && qs.indexOf(k) < 0) qs.push(k); });
+  } catch (e) {}
+  todo.forEach(i => { const q = String(i.zh || '').replace(/[（(].*?[)）]/g, '').replace(/[?？・、，,。]/g, ' ').trim().split(/\s+/)[0].slice(0, 6); if (q && qs.indexOf(q) < 0) qs.push(q); });
+  for (const q of qs.slice(0, 45)) {
+    if (Date.now() - t0 > 75000) break;
     try {
       (notion_('search', 'post', { query: q, page_size: 4, filter: { property: 'object', value: 'page' } }).results || []).forEach(r => {
         const par = r.parent && (r.parent.database_id || '').replace(/-/g, '');
-        if (par === db || pages[r.id]) return;
+        if (par === db) return;
+        if (pages[r.id]) { pages[r.id].hit++; return; }
         const tp = Object.keys(r.properties || {}).map(k => r.properties[k]).find(x => x.type === 'title');
-        pages[r.id] = { id: r.id, t: tp ? txt_(tp) : '（無標題）', url: r.url };
+        pages[r.id] = { id: r.id, t: tp ? txt_(tp) : '（無標題）', url: r.url, hit: 1 };
       });
     } catch (e) {}
   }
   // 2. 讀頁面內容（最多 25 頁，每頁 4,000 字）
-  const list = Object.keys(pages).slice(0, 25).map(id => pages[id]);
+  const list = Object.keys(pages).sort((a, b) => pages[b].hit - pages[a].hit).slice(0, 30).map(id => pages[id]);
   list.forEach(pg => { if (Date.now() - t0 < 150000) { try { pg.x = blockText_(pg.id, 4000); } catch (e) { pg.x = ''; } } });
   const corpus = list.filter(pg => pg.x).map((pg, n) => '#' + n + ' 【' + pg.t + '】\n' + pg.x).join('\n\n');
-  if (!corpus) return { ok: true, survey: s, n: 0, pages: 0 };
+  if (!corpus) return { ok: true, survey: s, n: 0, pages: 0, q: qs.length, found: Object.keys(pages).length };
   const use = list.filter(pg => pg.x);
   // 3. AI 對題目找答案
   const res = {};
@@ -352,7 +361,7 @@ ${chunk.map(i => i.k + '｜' + (i.no || '') + ' ' + i.title + (i.zh ? '（' + i.
       i.need = true; n++;
     });
     cur.wided = now_();
-    return { ok: true, survey: store_(cur), n: n, pages: use.length };
+    return { ok: true, survey: store_(cur), n: n, pages: use.length, q: qs.length, found: Object.keys(pages).length };
   });
 }
 

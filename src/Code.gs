@@ -4,7 +4,7 @@
  *   選填：NOTION_DB（問卷資料庫 ID）、GEMINI_MODEL、DATA_FOLDER（自動建立）
  * 資料：Google Drive「問卷工具資料」資料夾（每份問卷一個 JSON＋客戶原始檔）
  */
-const SERVER_VER = '2026-12-03g';
+const SERVER_VER = '2026-12-03h';
 const DEFAULT_NOTION_DB = '429b79df8eac8166a6f5c0fc4910d680';
 const DEPTS = { safety: '安全衛生', finance: '財務', hr: '人事・勞務', quality: '品質', construction: '施工・實績', general: '公司概要・總務', csr: '倫理・CSR・資安', other: '其他' };
 const DEPT_TO_NOTION = { safety: '安全衛生', finance: '財務', hr: '公司概要', quality: '品質', construction: '實績・分包', general: '公司概要', csr: '倫理・CSR', other: '手續・其他' };
@@ -290,20 +290,44 @@ ${chunk.map(i => i.k + '｜' + (i.no || '') + ' ' + i.title + (i.detail ? '（' 
 }
 
 // 第二階段（急件）：問卷資料庫沒有答案的題目，到整個 Notion（議事錄、工作進度…）找類似資料，只當參考、一定要確認
-function blockText_(id, budget) {
-  let out = '', cur = null;
-  for (let k = 0; k < 2 && out.length < budget; k++) {
-    const r = notion_('blocks/' + id + '/children?page_size=100' + (cur ? '&start_cursor=' + cur : ''), 'get');
-    (r.results || []).forEach(b => {
-      const v = b[b.type]; if (!v) return;
-      const t = (v.rich_text || []).map(x => x.plain_text).join('');
-      if (t) out += t + '\n';
-      if (b.has_children && /toggle|heading|bulleted|numbered|callout|column/.test(b.type) && out.length < budget) { try { out += blockText_(b.id, budget - out.length); } catch (e) {} }
-    });
-    if (!r.has_more) break; cur = r.next_cursor;
+// 同時讀很多個 Notion 網址（一次 8 個，被限流就再試一次）；失敗的回 null
+function notionAll_(paths) {
+  const out = new Array(paths.length).fill(null), hd = { Authorization: 'Bearer ' + prop_('NOTION_KEY'), 'Notion-Version': '2022-06-28' };
+  for (let b = 0; b < paths.length; b += 8) {
+    let idx = paths.slice(b, b + 8).map((_, n) => b + n);
+    for (let tr = 0; tr < 2 && idx.length; tr++) {
+      if (tr) Utilities.sleep(1200);
+      const rs = UrlFetchApp.fetchAll(idx.map(i => ({ url: 'https://api.notion.com/v1/' + paths[i], headers: hd, muteHttpExceptions: true })));
+      const again = [];
+      rs.forEach((r, n) => { const c = r.getResponseCode(); if (c < 300) { try { out[idx[n]] = JSON.parse(r.getContentText()); } catch (e) {} } else if (c === 429 || c >= 500) again.push(idx[n]); });
+      idx = again;
+    }
   }
-  return out.slice(0, budget);
+  return out;
 }
+// 一次讀多頁的文字：一層一層往下（最多 3 層），每層所有頁面一起讀，比一頁一頁讀快很多
+function pagesText_(ids, budget, t0, limit) {
+  const txt = {}; ids.forEach(id => txt[id] = '');
+  let q = ids.map(id => ({ page: id, block: id }));
+  for (let depth = 0; depth < 3 && q.length && Date.now() - t0 < limit; depth++) {
+    q = q.filter(x => txt[x.page].length < budget).slice(0, 120);
+    const rs = notionAll_(q.map(x => 'blocks/' + x.block + '/children?page_size=100'));
+    const next = [];
+    rs.forEach((r, n) => {
+      if (!r) return; const pg = q[n].page;
+      (r.results || []).forEach(b => {
+        const v = b[b.type]; if (!v) return;
+        const t = (v.rich_text || []).map(x => x.plain_text).join('') || (b.type === 'child_page' ? '▸' + v.title : '');
+        if (t) txt[pg] += t + '\n';
+        if (b.has_children && /toggle|heading|bulleted|numbered|callout|column|quote|to_do/.test(b.type)) next.push({ page: pg, block: b.id });
+      });
+    });
+    q = next;
+  }
+  ids.forEach(id => txt[id] = txt[id].slice(0, budget));
+  return txt;
+}
+function blockText_(id, budget) { return pagesText_([id], budget, Date.now(), 60000)[id]; }
 function wide_(p) {
   const t0 = Date.now(), s = load_(p.id), db = prop_('NOTION_DB', DEFAULT_NOTION_DB).replace(/-/g, '');
   const todo = s.items.filter(i => !i.off && !(i.pre && i.pre.v)).slice(0, 60);
@@ -319,21 +343,27 @@ ${todo.map(i => '- ' + i.title + (i.zh ? '（' + i.zh + '）' : '')).join('\n')}
     (kw.kw || []).forEach(k => { k = String(k || '').trim(); if (k && k.length <= 12 && qs.indexOf(k) < 0) qs.push(k); });
   } catch (e) {}
   todo.forEach(i => { const q = String(i.zh || '').replace(/[（(].*?[)）]/g, '').replace(/[?？・、，,。]/g, ' ').trim().split(/\s+/)[0].slice(0, 6); if (q && qs.indexOf(q) < 0) qs.push(q); });
-  for (const q of qs.slice(0, 45)) {
-    if (Date.now() - t0 > 75000) break;
-    try {
-      (notion_('search', 'post', { query: q, page_size: 4, filter: { property: 'object', value: 'page' } }).results || []).forEach(r => {
+  // 搜尋也一起送（一次 8 個）
+  const sq = qs.slice(0, 45), hd = { Authorization: 'Bearer ' + prop_('NOTION_KEY'), 'Notion-Version': '2022-06-28' };
+  for (let b = 0; b < sq.length && Date.now() - t0 < 75000; b += 8) {
+    const rs = UrlFetchApp.fetchAll(sq.slice(b, b + 8).map(q => ({ url: 'https://api.notion.com/v1/search', method: 'post', contentType: 'application/json', headers: hd, muteHttpExceptions: true,
+      payload: JSON.stringify({ query: q, page_size: 5, filter: { property: 'object', value: 'page' } }) })));
+    rs.forEach(r => {
+      if (r.getResponseCode() >= 300) return;
+      let j; try { j = JSON.parse(r.getContentText()); } catch (e) { return; }
+      (j.results || []).forEach(r => {
         const par = r.parent && (r.parent.database_id || '').replace(/-/g, '');
         if (par === db) return;
         if (pages[r.id]) { pages[r.id].hit++; return; }
         const tp = Object.keys(r.properties || {}).map(k => r.properties[k]).find(x => x.type === 'title');
         pages[r.id] = { id: r.id, t: tp ? txt_(tp) : '（無標題）', url: r.url, hit: 1 };
       });
-    } catch (e) {}
+    });
+    if (b + 8 < sq.length) Utilities.sleep(400);
   }
   // 2. 讀頁面內容（最多 25 頁，每頁 4,000 字）
   const list = Object.keys(pages).sort((a, b) => pages[b].hit - pages[a].hit).slice(0, 30).map(id => pages[id]);
-  list.forEach(pg => { if (Date.now() - t0 < 150000) { try { pg.x = blockText_(pg.id, 4000); } catch (e) { pg.x = ''; } } });
+  try { const tx = pagesText_(list.map(pg => pg.id), 4000, t0, 170000); list.forEach(pg => pg.x = tx[pg.id] || ''); } catch (e) { list.forEach(pg => pg.x = pg.x || ''); }
   const corpus = list.filter(pg => pg.x).map((pg, n) => '#' + n + ' 【' + pg.t + '】\n' + pg.x).join('\n\n');
   if (!corpus) return { ok: true, survey: s, n: 0, pages: 0, q: qs.length, found: Object.keys(pages).length };
   const use = list.filter(pg => pg.x);

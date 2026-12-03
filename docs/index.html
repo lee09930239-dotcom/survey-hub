@@ -18,7 +18,7 @@
 <div class="toast hide" id="toast"></div>
 <script>
 'use strict';
-const WEB_VER = '2026-12-03d';
+const WEB_VER = '2026-12-03e';
 const PAGES = location.href.replace(/[#?].*$/, '').replace(/[^/]*$/, '');
 const DEPTS = { safety: '安全衛生', finance: '財務', hr: '人事・勞務', quality: '品質', construction: '施工・實績', general: '公司概要・總務', csr: '倫理・CSR・資安', other: '其他' };
 const TYPES = { number: '數字', yesno: '有／無', date: '日期', text: '文字', doc: '提交文件' };
@@ -180,6 +180,7 @@ async function addFiles(list) {
   showFiles();
 }
 function showFiles() {
+  if (!$('#fl')) return;
   $('#fl').innerHTML = NEWFILES.map((f, i) => `<div class="row muted" style="justify-content:space-between;border-bottom:1px solid var(--line);padding:4px 0">
    <span>${f.kind ? '📄' : '⛔'} ${esc(f.name)} <span class="tag">${f.kind || '不支援'}</span>${f.kind === 'doc' ? ' <span class="warn">舊版 .doc 請另存成 .docx</span>' : ''} <span id="fs${i}">${esc(f.st || '')}</span></span>
    <button class="sm" onclick="NEWFILES.splice(${i},1);showFiles()">移除</button></div>`).join('');
@@ -222,24 +223,28 @@ async function docxText(buf) {
   });
   return out.join('\n');
 }
+async function prepFiles(files, sid, base) {
+    const parts = [], meta = [];
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i], idx = NEWFILES.indexOf(f), st = t => { f.st = t; const e = $('#fs' + idx); if (e) e.textContent = t; const np = $('#np'); if (np) np.textContent = `${i + 1}/${files.length}：${t}`; BUSY = `${f.name.split('/').pop()}：${t}`; renderBar(); };
+      try {
+        const m = { name: f.name, kind: f.kind };
+        if (f.kind === 'xlsx' || f.kind === 'docx') { st('上傳原檔…'); try { m.fileId = (await api('uploadOrig', { id: sid, name: f.name.split('/').pop(), b64: b64(f.buf), mime: f.kind === 'xlsx' ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' })).fileId; } catch (e) { m.upErr = e.message; } }
+        st('整理內容…');
+        if (f.kind === 'pdf') { if (f.buf.byteLength > 15e6) throw new Error('PDF 超過 15MB'); parts.push({ name: f.name, fi: base + meta.length, b64: b64(f.buf), mime: 'application/pdf' }); }
+        else chunks(f.kind === 'docx' ? await docxText(f.buf) : await xlsxText(f.buf)).forEach(t => parts.push({ name: f.name, fi: base + meta.length, text: t }));
+        meta.push(m); st('✓ 已上傳' + (m.upErr ? '（原檔沒存到，之後不能填回）' : ''));
+      } catch (e) { st('⚠ ' + e.message); }
+    }
+    return { parts, meta };
+}
 async function startRead() {
   const name = $('#nn').value.trim() || (NEWFILES[0] ? NEWFILES[0].name.replace(/[\/].*$/, '').replace(/\.[^.]+$/, '') : '問卷');
   const files = NEWFILES.filter(f => ['pdf', 'docx', 'xlsx', 'xls'].includes(f.kind));
   $('#go').disabled = true;
   await run('讀取中', async () => {
     const s = (await api('save', { survey: { name, customer: $('#nc').value.trim(), deadline: $('#nd').value, test: $('#nt').checked } })).survey;
-    const parts = [], meta = [];
-    for (let i = 0; i < files.length; i++) {
-      const f = files[i], idx = NEWFILES.indexOf(f), st = t => { f.st = t; const e = $('#fs' + idx); if (e) e.textContent = t; $('#np').textContent = `${i + 1}/${files.length}：${t}`; };
-      try {
-        const m = { name: f.name, kind: f.kind };
-        if (f.kind === 'xlsx' || f.kind === 'docx') { st('上傳原檔…'); try { m.fileId = (await api('uploadOrig', { id: s.id, name: f.name.split('/').pop(), b64: b64(f.buf), mime: f.kind === 'xlsx' ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' })).fileId; } catch (e) { m.upErr = e.message; } }
-        st('整理內容…');
-        if (f.kind === 'pdf') { if (f.buf.byteLength > 15e6) throw new Error('PDF 超過 15MB'); parts.push({ name: f.name, fi: meta.length, b64: b64(f.buf), mime: 'application/pdf' }); }
-        else chunks(f.kind === 'docx' ? await docxText(f.buf) : await xlsxText(f.buf)).forEach(t => parts.push({ name: f.name, fi: meta.length, text: t }));
-        meta.push(m); st('✓ 已上傳' + (m.upErr ? '（原檔沒存到，之後不能填回）' : ''));
-      } catch (e) { st('⚠ ' + e.message); }
-    }
+    const { parts, meta } = await prepFiles(files, s.id, 0);
     if (!parts.length) throw new Error('沒有可以讀的檔案');
     await api('save', { survey: { id: s.id, files: meta } });
     await api('queue', { id: s.id, parts });
@@ -313,6 +318,7 @@ function renderSurvey() {
    <button onclick="doNormalize()" ${L.some(i => i.reply) ? '' : 'disabled'}>✨ AI 整理回覆</button>
    <button onclick="doConfirm()">✅ 寫入 Notion（${L.filter(i => FINALS['c_' + i.k]).length}）</button>
    ${CUR.lastWrite && CUR.lastWrite.list && CUR.lastWrite.list.length ? `<button onclick="doUndo()">↩ 復原上次寫入（${CUR.lastWrite.list.length}）</button>` : ''}
+   <label class="btn">📎 補上傳文件<input type="file" multiple hidden accept=".zip,.pdf,.docx,.xlsx,.xlsm,.xls" onchange="moreFiles(this)"></label>
    <button onclick="exportXlsx()">📊 匯出 Excel</button>
    <button onclick="poll()">🔄</button></div>
    <div id="links" class="${SHOW_LINKS ? '' : 'hide'}" style="margin-top:10px">${linksHtml(depts, by)}</div></div>
@@ -432,6 +438,19 @@ function doUndo() {
   const L = CUR.lastWrite.list;
   if (!confirm(`把上次寫入的 ${L.length} 題改回原狀？\n・更新的 ${L.filter(x => !x.created).length} 題：改回舊答案\n・新增的 ${L.filter(x => x.created).length} 題：移到 Notion 垃圾桶`)) return;
   run('復原中', async () => { const j = await api('undo', { id: CUR.id }); CUR = j.survey; toast('已復原 ' + j.n + ' 題' + (j.errors.length ? '；失敗：' + j.errors.join('、') : ''), 5000); });
+}
+async function moreFiles(inp) {
+  NEWFILES = []; await addFiles([...inp.files]); inp.value = '';
+  const files = NEWFILES.filter(f => ['pdf', 'docx', 'xlsx', 'xls'].includes(f.kind));
+  if (!files.length) { toast('沒有可以讀的檔案（PDF／Word／Excel／zip）'); return; }
+  run('補上傳', async () => {
+    const base = (CUR.files || []).length, { parts, meta } = await prepFiles(files, CUR.id, base);
+    if (!parts.length) throw new Error('沒有可以讀的檔案');
+    await api('save', { survey: { id: CUR.id, files: (CUR.files || []).concat(meta) } });
+    CUR = (await api('queue', { id: CUR.id, parts, append: true })).survey;
+    api('work', { id: CUR.id }).catch(() => {});
+    toast('已上傳 ' + meta.length + ' 個檔案，AI 在伺服器上讀取中', 5000);
+  });
 }
 function toggleTest() { run('儲存', async () => { CUR = (await api('save', { survey: { id: CUR.id, test: !CUR.test } })).survey; toast(CUR.test ? '已設為測試問卷' : '已取消測試模式'); }); }
 

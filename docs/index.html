@@ -18,7 +18,7 @@
 <div class="toast hide" id="toast"></div>
 <script>
 'use strict';
-const WEB_VER = '2026-12-03f';
+const WEB_VER = '2026-12-03g';
 const PAGES = location.href.replace(/[#?].*$/, '').replace(/[^/]*$/, '');
 const DEPTS = { safety: '安全衛生', finance: '財務', hr: '人事・勞務', quality: '品質', construction: '施工・實績', general: '公司概要・總務', csr: '倫理・CSR・資安', other: '其他' };
 const TYPES = { number: '數字', yesno: '有／無', date: '日期', text: '文字', doc: '提交文件' };
@@ -397,7 +397,7 @@ function closeSurvey() { CUR.closed = !CUR.closed; run('儲存', async () => { C
 function delSurvey() { if (!confirm('刪除整份問卷？（Drive 上的檔案會移到垃圾桶）')) return; run('刪除', async () => { await api('del', { id: CUR.id }); location.hash = ''; }); }
 function doWide() {
   if (!confirm('對還沒有答案的題目，到整個 Notion（議事錄、工作進度等）找類似資料？\n找到的只當參考，會標「要確認」，部門表單裡也會請他們確認。\n約 1～3 分鐘。')) return;
-  run('搜尋整個 Notion 中（1～3 分鐘，請勿關閉）', async () => { await saveItems(); const j = await api('wide', { id: CUR.id }); CUR = j.survey; toast(`看了 ${j.pages} 個 Notion 頁面，找到 ${j.n} 題的參考答案`, 8000); });
+  run('搜尋整個 Notion 中（1～3 分鐘，請勿關閉）', async () => { await saveItems(); const j = await api('wide', { id: CUR.id }); CUR = j.survey; toast(`用 ${j.q || 0} 個關鍵字搜到 ${j.found || 0} 頁，讀了 ${j.pages} 頁，找到 ${j.n} 題的參考答案` + (j.found ? '' : '（Notion 搜不到頁面：請確認整合有存取權限）'), 10000); });
 }
 function doPrefill() { run('Notion 預填中（約 1 分鐘）', async () => { await saveItems(); CUR = (await api('prefill', { id: CUR.id })).survey; const L = live(), a = L.filter(i => i.pre && i.pre.v && i.pre.sure !== false).length, b = L.filter(i => i.pre && i.pre.v && i.pre.sure === false).length; toast(`預填完成：${a} 題已填、${b} 題要確認、${L.length - a - b} 題要部門回答`, 8000); }); }
 function doNormalize() { run('AI 整理回覆中', async () => { const j = await api('normalize', { id: CUR.id }); CUR = j.survey; live().forEach(i => { if (i.ai && FINALS[i.k] != null && !FINALS['c_' + i.k]) delete FINALS[i.k]; }); LS.set(dirtyKey(), FINALS); toast('AI 整理了 ' + j.n + ' 題'); }); }

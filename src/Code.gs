@@ -4,7 +4,7 @@
  *   選填：NOTION_DB（問卷資料庫 ID）、GEMINI_MODEL、DATA_FOLDER（自動建立）
  * 資料：Google Drive「問卷工具資料」資料夾（每份問卷一個 JSON＋客戶原始檔）
  */
-const SERVER_VER = '2026-12-03i';
+const SERVER_VER = '2026-12-03j';
 const DEFAULT_NOTION_DB = '429b79df8eac8166a6f5c0fc4910d680';
 const DEPTS = { safety: '安全衛生', finance: '財務', hr: '人事・勞務', quality: '品質', construction: '施工・實績', general: '公司概要・總務', csr: '倫理・CSR・資安', other: '其他' };
 const DEPT_TO_NOTION = { safety: '安全衛生', finance: '財務', hr: '公司概要', quality: '品質', construction: '實績・分包', general: '公司概要', csr: '倫理・CSR', other: '手續・其他' };
@@ -290,18 +290,21 @@ ${chunk.map(i => i.k + '｜' + (i.no || '') + ' ' + i.title + (i.detail ? '（' 
 }
 
 // 第二階段（急件）：問卷資料庫沒有答案的題目，到整個 Notion（議事錄、工作進度…）找類似資料，只當參考、一定要確認
+var NOTION_FAIL = 0;
 // 同時讀很多個 Notion 網址（一次 8 個，被限流就再試一次）；失敗的回 null
 function notionAll_(paths) {
   const out = new Array(paths.length).fill(null), hd = { Authorization: 'Bearer ' + prop_('NOTION_KEY'), 'Notion-Version': '2022-06-28' };
-  for (let b = 0; b < paths.length; b += 8) {
-    let idx = paths.slice(b, b + 8).map((_, n) => b + n);
-    for (let tr = 0; tr < 2 && idx.length; tr++) {
-      if (tr) Utilities.sleep(1200);
+  for (let b = 0; b < paths.length; b += 3) {
+    if (b) Utilities.sleep(350);
+    let idx = paths.slice(b, b + 3).map((_, n) => b + n);
+    for (let tr = 0; tr < 4 && idx.length; tr++) {
+      if (tr) Utilities.sleep(1500 * tr);
       const rs = UrlFetchApp.fetchAll(idx.map(i => ({ url: 'https://api.notion.com/v1/' + paths[i], headers: hd, muteHttpExceptions: true })));
       const again = [];
       rs.forEach((r, n) => { const c = r.getResponseCode(); if (c < 300) { try { out[idx[n]] = JSON.parse(r.getContentText()); } catch (e) {} } else if (c === 429 || c >= 500) again.push(idx[n]); });
       idx = again;
     }
+    NOTION_FAIL += idx.length;
   }
   return out;
 }
@@ -345,8 +348,8 @@ ${todo.map(i => '- ' + i.title + (i.zh ? '（' + i.zh + '）' : '')).join('\n')}
   todo.forEach(i => { const q = String(i.zh || '').replace(/[（(].*?[)）]/g, '').replace(/[?？・、，,。]/g, ' ').trim().split(/\s+/)[0].slice(0, 6); if (q && qs.indexOf(q) < 0) qs.push(q); });
   // 搜尋也一起送（一次 8 個）
   const sq = qs.slice(0, 45), hd = { Authorization: 'Bearer ' + prop_('NOTION_KEY'), 'Notion-Version': '2022-06-28' };
-  for (let b = 0; b < sq.length && Date.now() - t0 < 75000; b += 8) {
-    const rs = UrlFetchApp.fetchAll(sq.slice(b, b + 8).map(q => ({ url: 'https://api.notion.com/v1/search', method: 'post', contentType: 'application/json', headers: hd, muteHttpExceptions: true,
+  for (let b = 0; b < sq.length && Date.now() - t0 < 75000; b += 3) {
+    const rs = UrlFetchApp.fetchAll(sq.slice(b, b + 3).map(q => ({ url: 'https://api.notion.com/v1/search', method: 'post', contentType: 'application/json', headers: hd, muteHttpExceptions: true,
       payload: JSON.stringify({ query: q, page_size: 5, filter: { property: 'object', value: 'page' } }) })));
     rs.forEach(r => {
       if (r.getResponseCode() >= 300) return;
@@ -356,16 +359,20 @@ ${todo.map(i => '- ' + i.title + (i.zh ? '（' + i.zh + '）' : '')).join('\n')}
         if (par === db) return;
         if (pages[r.id]) { pages[r.id].hit++; return; }
         const tp = Object.keys(r.properties || {}).map(k => r.properties[k]).find(x => x.type === 'title');
-        pages[r.id] = { id: r.id, t: tp ? txt_(tp) : '（無標題）', url: r.url, hit: 1 };
+        const pt = Object.keys(r.properties || {}).map(k => { const v = txt_(r.properties[k]); return v && r.properties[k].type !== 'title' ? k + '：' + v : ''; }).filter(Boolean).join('\n');
+        pages[r.id] = { id: r.id, t: tp ? txt_(tp) : '（無標題）', url: r.url, hit: 1, pt: pt };
       });
     });
-    if (b + 8 < sq.length) Utilities.sleep(400);
+    if (b + 3 < sq.length) Utilities.sleep(400);
   }
   // 2. 讀頁面內容（最多 25 頁，每頁 4,000 字）
   const list = Object.keys(pages).sort((a, b) => pages[b].hit - pages[a].hit).slice(0, 30).map(id => pages[id]);
-  try { const tx = pagesText_(list.map(pg => pg.id), 4000, t0, 170000); list.forEach(pg => pg.x = tx[pg.id] || ''); } catch (e) { list.forEach(pg => pg.x = pg.x || ''); }
+  NOTION_FAIL = 0;
+  let tx = {}; try { tx = pagesText_(list.map(pg => pg.id), 4000, t0, 200000); } catch (e) {}
+  list.forEach(pg => pg.x = ((pg.pt ? pg.pt + '\n' : '') + (tx[pg.id] || '')).slice(0, 4500));
+  const fail = NOTION_FAIL, empty = list.filter(pg => !pg.x).length;
   const corpus = list.filter(pg => pg.x).map((pg, n) => '#' + n + ' 【' + pg.t + '】\n' + pg.x).join('\n\n');
-  if (!corpus) return { ok: true, survey: s, n: 0, pages: 0, q: qs.length, found: Object.keys(pages).length };
+  if (!corpus) return { ok: true, survey: s, n: 0, pages: 0, q: qs.length, found: Object.keys(pages).length, fail: fail, empty: empty };
   const use = list.filter(pg => pg.x);
   // 3. AI 對題目找答案
   const res = {};
@@ -393,7 +400,7 @@ ${chunk.map(i => i.k + '｜' + (i.no || '') + ' ' + i.title + (i.zh ? '（' + i.
       i.need = true; n++;
     });
     cur.wided = now_();
-    return { ok: true, survey: store_(cur), n: n, pages: use.length, q: qs.length, found: Object.keys(pages).length };
+    return { ok: true, survey: store_(cur), n: n, pages: use.length, q: qs.length, found: Object.keys(pages).length, fail: fail, empty: empty };
   });
 }
 

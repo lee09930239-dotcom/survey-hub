@@ -4,7 +4,7 @@
  *   選填：NOTION_DB（問卷資料庫 ID）、GEMINI_MODEL、DATA_FOLDER（自動建立）
  * 資料：Google Drive「問卷工具資料」資料夾（每份問卷一個 JSON＋客戶原始檔）
  */
-const SERVER_VER = '2026-12-03h';
+const SERVER_VER = '2026-12-03i';
 const DEFAULT_NOTION_DB = '429b79df8eac8166a6f5c0fc4910d680';
 const DEPTS = { safety: '安全衛生', finance: '財務', hr: '人事・勞務', quality: '品質', construction: '施工・實績', general: '公司概要・總務', csr: '倫理・CSR・資安', other: '其他' };
 const DEPT_TO_NOTION = { safety: '安全衛生', finance: '財務', hr: '公司概要', quality: '品質', construction: '實績・分包', general: '公司概要', csr: '倫理・CSR', other: '手續・其他' };
@@ -373,8 +373,10 @@ ${todo.map(i => '- ' + i.title + (i.zh ? '（' + i.zh + '）' : '')).join('\n')}
     const chunk = todo.slice(b, b + 30);
     const prompt = `下面是公司 Notion 裡的頁面（會議紀錄、案件進度等，不是正式的問卷答案），以及客戶問卷中還沒有答案的題目。
 請對每一題，找頁面裡能當作參考答案的資訊：
-- 有：src＝頁面編號（#後的數字）；v＝依題目問法寫的參考答案（用題目的語言，數字照原文不可編造，寫出是哪個時間點的資訊）。
-- 找不到或只是沾邊：src=null，v=""。寧可留空也不要猜。
+- 有直接答案：src＝頁面編號（#後的數字）；v＝依題目問法寫的參考答案（用題目的語言，寫出是哪個時間點的資訊）。
+- 沒有直接答案，但頁面有相關的線索（人數、體制、做法、實績、正在準備中的事等）：也要給，v 開頭寫「（相關線索）」再寫內容，部門會自己判斷能不能用。
+- 完全沒關係才 src=null，v=""。
+- 不論哪種，數字和事實都要照頁面原文，不可編造。
 只回 JSON：{"items":[{"k":"","src":null,"v":""}]}
 ==== Notion 頁面 ====
 ${corpus.slice(0, 100000)}

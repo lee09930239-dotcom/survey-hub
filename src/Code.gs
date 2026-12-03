@@ -4,7 +4,7 @@
  *   選填：NOTION_DB（問卷資料庫 ID）、GEMINI_MODEL、DATA_FOLDER（自動建立）
  * 資料：Google Drive「問卷工具資料」資料夾（每份問卷一個 JSON＋客戶原始檔）
  */
-const SERVER_VER = '2026-12-03c';
+const SERVER_VER = '2026-12-03d';
 const DEFAULT_NOTION_DB = '429b79df8eac8166a6f5c0fc4910d680';
 const DEPTS = { safety: '安全衛生', finance: '財務', hr: '人事・勞務', quality: '品質', construction: '施工・實績', general: '公司概要・總務', csr: '倫理・CSR・資安', other: '其他' };
 const DEPT_TO_NOTION = { safety: '安全衛生', finance: '財務', hr: '公司概要', quality: '品質', construction: '實績・分包', general: '公司概要', csr: '倫理・CSR', other: '手續・其他' };
@@ -168,9 +168,13 @@ function queue_(p) {
   if (!parts.length) return { ok: false, error: '沒有可以讀的內容' };
   return withLock_(() => {
     const s = load_(p.id), old = jobFile_(p.id);
+    let job = { list: parts, done: [] };
+    if (old && p.append && s.job && s.job.state !== 'done') {
+      try { const o = JSON.parse(old.getBlob().getDataAsString('UTF-8')), off = o.list.reduce((m, x) => Math.max(m, x.n + 1), 0); parts.forEach(x => x.n += off); job = { list: o.list.concat(parts), done: o.done || [] }; } catch (e) {}
+    }
     if (old) old.setTrashed(true);
-    folder_().createFile('job_' + p.id + '.json', JSON.stringify({ list: parts, done: [] }), 'application/json');
-    s.job = { total: parts.length, done: 0, state: 'queued', at: now_(), beat: '', errs: [] };
+    folder_().createFile('job_' + p.id + '.json', JSON.stringify(job), 'application/json');
+    s.job = { total: job.list.length, done: job.done.length, state: 'queued', at: now_(), beat: '', errs: (s.job && s.job.state !== 'done' && s.job.errs) || [] };
     return { ok: true, survey: store_(s) };
   });
 }

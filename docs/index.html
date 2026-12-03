@@ -18,7 +18,7 @@
 <div class="toast hide" id="toast"></div>
 <script>
 'use strict';
-const WEB_VER = '2026-12-03g';
+const WEB_VER = '2026-12-03h';
 const PAGES = location.href.replace(/[#?].*$/, '').replace(/[^/]*$/, '');
 const DEPTS = { safety: '安全衛生', finance: '財務', hr: '人事・勞務', quality: '品質', construction: '施工・實績', general: '公司概要・總務', csr: '倫理・CSR・資安', other: '其他' };
 const TYPES = { number: '數字', yesno: '有／無', date: '日期', text: '文字', doc: '提交文件' };
@@ -54,7 +54,7 @@ async function api(action, data) {
   try { r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(Object.assign({ action: action, key: CFG.key }, data || {})) }); j = await r.json(); }
   catch (e) { const x = new Error('連線中斷（伺服器處理太久，或手機切到背景）'); x.net = true; throw x; }
   if (!j.ok) { const e = new Error(j.error || '失敗'); e.auth = j.auth === false; if (e.auth && action !== 'ping') { CFG.key = ''; LS.set('sh_cfg', CFG); LOGIN_ERR = '密碼不對'; setTimeout(renderLogin, 0); } throw e; }
-  if (j.ver) SERVER_VER = j.ver;
+  if (j.ver) { SERVER_VER = j.ver; const v = document.querySelector('.ver'); if (v) v.textContent = verText(); }
   return j;
 }
 async function run(label, fn) {

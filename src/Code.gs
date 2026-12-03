@@ -4,7 +4,7 @@
  *   選填：NOTION_DB（問卷資料庫 ID）、GEMINI_MODEL、DATA_FOLDER（自動建立）
  * 資料：Google Drive「問卷工具資料」資料夾（每份問卷一個 JSON＋客戶原始檔）
  */
-const SERVER_VER = '2026-12-03f';
+const SERVER_VER = '2026-12-03g';
 const DEFAULT_NOTION_DB = '429b79df8eac8166a6f5c0fc4910d680';
 const DEPTS = { safety: '安全衛生', finance: '財務', hr: '人事・勞務', quality: '品質', construction: '施工・實績', general: '公司概要・總務', csr: '倫理・CSR・資安', other: '其他' };
 const DEPT_TO_NOTION = { safety: '安全衛生', finance: '財務', hr: '公司概要', quality: '品質', construction: '實績・分包', general: '公司概要', csr: '倫理・CSR', other: '手續・其他' };
@@ -70,8 +70,8 @@ function list_() {
 }
 function get_(p) {
   const s = load_(p.id);
-  if (p.rev && p.rev === s.updated) return { ok: true, same: true };
-  return { ok: true, survey: s };
+  if (p.rev && p.rev === s.updated) return { ok: true, same: true, ver: SERVER_VER };
+  return { ok: true, survey: s, ver: SERVER_VER };
 }
 // 新增或更新（題目清單、預填答案、最終答案）。部門的回覆以伺服器上的為準，不會被蓋掉
 function save_(p) {

@@ -18,7 +18,7 @@
 <div class="toast hide" id="toast"></div>
 <script>
 'use strict';
-const WEB_VER = '2026-12-03e';
+const WEB_VER = '2026-12-03f';
 const PAGES = location.href.replace(/[#?].*$/, '').replace(/[^/]*$/, '');
 const DEPTS = { safety: '安全衛生', finance: '財務', hr: '人事・勞務', quality: '品質', construction: '施工・實績', general: '公司概要・總務', csr: '倫理・CSR・資安', other: '其他' };
 const TYPES = { number: '數字', yesno: '有／無', date: '日期', text: '文字', doc: '提交文件' };
@@ -299,7 +299,7 @@ function renderSurvey() {
   if (!CUR) return;
   const L = live(), by = {};
   L.forEach(i => { const d = by[i.dept] = by[i.dept] || { t: 0, r: 0 }; d.t++; if (i.reply) d.r++; });
-  const nSure = L.filter(i => i.pre && i.pre.v && i.pre.sure !== false).length, nUnsure = L.filter(i => i.pre && i.pre.v && i.pre.sure === false).length, nBlank = L.filter(i => !(i.pre && i.pre.v)).length, nRep = L.filter(i => i.reply).length, nDone = L.filter(i => i.notionDone).length, nFlag = L.filter(i => i.ai && i.ai.flag).length;
+  const nSure = L.filter(i => i.pre && i.pre.v && i.pre.sure !== false).length, nUnsure = L.filter(i => i.pre && i.pre.v && i.pre.sure === false && !i.pre.wide).length, nWide = L.filter(i => i.pre && i.pre.v && i.pre.wide).length, nBlank = L.filter(i => !(i.pre && i.pre.v)).length, nRep = L.filter(i => i.reply).length, nDone = L.filter(i => i.notionDone).length, nFlag = L.filter(i => i.ai && i.ai.flag).length;
   const shown = L.filter(i => FILTER === 'all' || i.dept === FILTER || (FILTER === 'pre' && i.pre && i.pre.v) || (FILTER === 'blank' && !(i.pre && i.pre.v)) || (FILTER === 'wait' && !i.reply && i.need) || (FILTER === 'rep' && i.reply && !i.notionDone) || (FILTER === 'flag' && i.ai && i.ai.flag));
   const depts = Object.keys(DEPTS).filter(d => by[d]);
   if (jobOn()) nudge();
@@ -308,7 +308,8 @@ function renderSurvey() {
    <div>📋 全部 <b>${L.length}</b> 題</div>
    ${CUR.prefilled ? `<div>📚 Notion 已預填 <b class="ok">${nSure}</b> 題（部門只要確認）</div>
    ${nUnsure ? `<div>🟡 有預填但資料庫未定案 <b class="warn">${nUnsure}</b> 題（要確認）</div>` : ''}
-   <div>✍️ 沒有資料、要部門回答 <b class="${nBlank ? 'bad' : ''}">${nBlank}</b> 題</div>` : '<div class="muted">還沒用 Notion 預填</div>'}
+   ${nWide ? `<div>📎 Notion 其他頁面找到參考 <b class="warn">${nWide}</b> 題（要確認）</div>` : ''}
+   <div>✍️ 沒有資料、要部門回答 <b class="${nBlank ? 'bad' : ''}">${nBlank}</b> 題${nBlank ? `　<button class="sm" onclick="doWide()">🔍 擴大搜尋整個 Notion</button>` : ''}</div>` : '<div class="muted">還沒用 Notion 預填</div>'}
    ${nRep ? `<div>📨 部門已回覆 <b>${nRep}</b> 題${nFlag ? `　<span class="warn">⚠ 要注意 ${nFlag}</span>` : ''}</div>` : ''}
    ${nDone ? `<div>✅ 已寫入 Notion <b>${nDone}</b> 題</div>` : ''}
    <div class="muted">${depts.map(d => `${DEPTS[d]} ${by[d].r}/${by[d].t}`).join('　')}</div></div>
@@ -341,7 +342,7 @@ function itemHtml(i) {
   return `<div class="item" id="it_${i.k}">
    <div><span class="qno">${esc(i.no)}</span><span class="qt">${esc(i.title)}</span><span class="tag">${TYPES[i.type] || i.type}</span>${i.need && !i.reply ? '<span class="tag need">需要回答</span>' : ''}</div>
    ${i.zh && i.zh !== i.title ? `<div class="muted">${esc(i.zh)}</div>` : ''}${i.detail ? `<div class="muted">${esc(i.detail)}</div>` : ''}
-   ${p && p.v ? `<div class="box pre">📚 預填：${esc(p.v)}${p.sure === false ? ' <span class="warn">（資料庫標未定案）</span>' : ''}${p.from ? `<div class="muted">來源：${esc(p.from)}</div>` : ''}</div>` : ''}
+   ${p && p.v ? `<div class="box pre" ${p.wide ? 'style="border-left-color:var(--warn)"' : ''}>${p.wide ? '📎 參考（Notion 其他頁面找到，要確認）' : '📚 預填'}：${esc(p.v)}${p.sure === false && !p.wide ? ' <span class="warn">（資料庫標未定案）</span>' : ''}${p.from ? `<div class="muted">來源：${p.url ? `<a href="${esc(p.url)}" target="_blank">${esc(p.from)}</a>` : esc(p.from)}</div>` : ''}</div>` : ''}
    ${r ? `<div class="box rep">📨 ${esc(r.by || '')} ${md(r.at)}${r.v ? '<br>回答：' + esc(r.v) : ''}${r.change ? '<br>修改點：' + esc(r.change) : ''}${r.note ? '<br>備註：' + esc(r.note) : ''}</div>` : ''}
    ${i.ai && i.ai.flag ? `<div class="warn" style="margin-top:6px">⚠ ${esc(i.ai.flag)}</div>` : ''}
    <label class="f">最終答案${i.ai ? '（AI 整理後，可直接改）' : ''}</label>
@@ -394,6 +395,10 @@ function addItem() {
 function editMeta() { const n = prompt('問卷名稱', CUR.name); if (n == null) return; const d = prompt('回覆期限（YYYY-MM-DD）', CUR.deadline || ''); run('儲存', async () => { CUR = (await api('save', { survey: { id: CUR.id, name: n, deadline: d || '' } })).survey; }); }
 function closeSurvey() { CUR.closed = !CUR.closed; run('儲存', async () => { CUR = (await api('save', { survey: { id: CUR.id, closed: CUR.closed } })).survey; }); }
 function delSurvey() { if (!confirm('刪除整份問卷？（Drive 上的檔案會移到垃圾桶）')) return; run('刪除', async () => { await api('del', { id: CUR.id }); location.hash = ''; }); }
+function doWide() {
+  if (!confirm('對還沒有答案的題目，到整個 Notion（議事錄、工作進度等）找類似資料？\n找到的只當參考，會標「要確認」，部門表單裡也會請他們確認。\n約 1～3 分鐘。')) return;
+  run('搜尋整個 Notion 中（1～3 分鐘，請勿關閉）', async () => { await saveItems(); const j = await api('wide', { id: CUR.id }); CUR = j.survey; toast(`看了 ${j.pages} 個 Notion 頁面，找到 ${j.n} 題的參考答案`, 8000); });
+}
 function doPrefill() { run('Notion 預填中（約 1 分鐘）', async () => { await saveItems(); CUR = (await api('prefill', { id: CUR.id })).survey; const L = live(), a = L.filter(i => i.pre && i.pre.v && i.pre.sure !== false).length, b = L.filter(i => i.pre && i.pre.v && i.pre.sure === false).length; toast(`預填完成：${a} 題已填、${b} 題要確認、${L.length - a - b} 題要部門回答`, 8000); }); }
 function doNormalize() { run('AI 整理回覆中', async () => { const j = await api('normalize', { id: CUR.id }); CUR = j.survey; live().forEach(i => { if (i.ai && FINALS[i.k] != null && !FINALS['c_' + i.k]) delete FINALS[i.k]; }); LS.set(dirtyKey(), FINALS); toast('AI 整理了 ' + j.n + ' 題'); }); }
 function doConfirm() {

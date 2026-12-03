@@ -4,7 +4,7 @@
  *   選填：NOTION_DB（問卷資料庫 ID）、GEMINI_MODEL、DATA_FOLDER（自動建立）
  * 資料：Google Drive「問卷工具資料」資料夾（每份問卷一個 JSON＋客戶原始檔）
  */
-const SERVER_VER = '2026-12-03d';
+const SERVER_VER = '2026-12-03e';
 const DEFAULT_NOTION_DB = '429b79df8eac8166a6f5c0fc4910d680';
 const DEPTS = { safety: '安全衛生', finance: '財務', hr: '人事・勞務', quality: '品質', construction: '施工・實績', general: '公司概要・總務', csr: '倫理・CSR・資安', other: '其他' };
 const DEPT_TO_NOTION = { safety: '安全衛生', finance: '財務', hr: '公司概要', quality: '品質', construction: '實績・分包', general: '公司概要', csr: '倫理・CSR', other: '手續・其他' };
@@ -18,7 +18,7 @@ function doPost(e) {
     if (pub[p.action]) return out_(pub[p.action](p));
     if (!prop_('ADMIN_KEY') || p.key !== prop_('ADMIN_KEY')) return out_({ ok: false, error: '密碼不對', auth: false });
     const adm = { ping: ping_, list: list_, get: get_, save: save_, del: del_, uploadOrig: uploadOrig_, getOrig: getOrig_,
-      extract: extract_, prefill: prefill_, normalize: normalize_, confirm: confirm_, preview: preview_, undo: undo_, queue: queue_, work: work_ };
+      extract: extract_, prefill: prefill_, normalize: normalize_, confirm: confirm_, preview: preview_, undo: undo_, queue: queue_, work: work_, wide: wide_ };
     if (!adm[p.action]) return out_({ ok: false, error: '沒有這個功能：' + p.action });
     return out_(adm[p.action](p));
   } catch (err) {
@@ -113,7 +113,7 @@ function form_(p) {
   const s = load_(p.s); checkTok_(s, p);
   if (s.closed) return { ok: false, error: '這份問卷已結束收件' };
   const items = s.items.filter(i => !i.off && i.dept === p.d).map(i => ({ k: i.k, no: i.no, sec: i.sec, title: i.title, zh: i.zh, detail: i.detail, type: i.type,
-    pre: i.pre && i.pre.v || '', need: !!i.need, reply: i.reply ? { v: i.reply.v, change: i.reply.change, note: i.reply.note } : null }));
+    pre: i.pre && i.pre.v ? (i.pre.wide ? '【参考・要確認／參考，請確認】' : '') + i.pre.v : '', need: !!i.need, reply: i.reply ? { v: i.reply.v, change: i.reply.change, note: i.reply.note } : null }));
   return { ok: true, name: s.name, customer: s.customer, deadline: s.deadline, dept: p.d, dn: DEPTS[p.d] || p.d, items: items, by: (s.lastBy || {})[p.d] || '' };
 }
 function submit_(p) {
@@ -286,6 +286,73 @@ ${chunk.map(i => i.k + '｜' + (i.no || '') + ' ' + i.title + (i.detail ? '（' 
     });
     cur.prefilled = now_();
     return { ok: true, survey: store_(cur) };
+  });
+}
+
+// 第二階段（急件）：問卷資料庫沒有答案的題目，到整個 Notion（議事錄、工作進度…）找類似資料，只當參考、一定要確認
+function blockText_(id, budget) {
+  let out = '', cur = null;
+  for (let k = 0; k < 2 && out.length < budget; k++) {
+    const r = notion_('blocks/' + id + '/children?page_size=100' + (cur ? '&start_cursor=' + cur : ''), 'get');
+    (r.results || []).forEach(b => {
+      const v = b[b.type]; if (!v) return;
+      const t = (v.rich_text || []).map(x => x.plain_text).join('');
+      if (t) out += t + '\n';
+      if (b.has_children && b.type === 'toggle' && out.length < budget) { try { out += blockText_(b.id, Math.min(3000, budget - out.length)); } catch (e) {} }
+    });
+    if (!r.has_more) break; cur = r.next_cursor;
+  }
+  return out.slice(0, budget);
+}
+function wide_(p) {
+  const t0 = Date.now(), s = load_(p.id), db = prop_('NOTION_DB', DEFAULT_NOTION_DB).replace(/-/g, '');
+  const todo = s.items.filter(i => !i.off && !(i.pre && i.pre.v)).slice(0, 60);
+  if (!todo.length) return { ok: true, survey: s, n: 0, pages: 0 };
+  // 1. 用題目的關鍵字搜尋 Notion（只看得到分享給這個整合的頁面）
+  const pages = {}, qs = [];
+  todo.forEach(i => { const q = String(i.zh || i.title).replace(/[（(].*?[)）]/g, '').replace(/[?？・、，,。]/g, ' ').trim().slice(0, 20); if (q && qs.indexOf(q) < 0) qs.push(q); });
+  for (const q of qs.slice(0, 30)) {
+    if (Date.now() - t0 > 60000) break;
+    try {
+      (notion_('search', 'post', { query: q, page_size: 4, filter: { property: 'object', value: 'page' } }).results || []).forEach(r => {
+        const par = r.parent && (r.parent.database_id || '').replace(/-/g, '');
+        if (par === db || pages[r.id]) return;
+        const tp = Object.keys(r.properties || {}).map(k => r.properties[k]).find(x => x.type === 'title');
+        pages[r.id] = { id: r.id, t: tp ? txt_(tp) : '（無標題）', url: r.url };
+      });
+    } catch (e) {}
+  }
+  // 2. 讀頁面內容（最多 25 頁，每頁 4,000 字）
+  const list = Object.keys(pages).slice(0, 25).map(id => pages[id]);
+  list.forEach(pg => { if (Date.now() - t0 < 150000) { try { pg.x = blockText_(pg.id, 4000); } catch (e) { pg.x = ''; } } });
+  const corpus = list.filter(pg => pg.x).map((pg, n) => '#' + n + ' 【' + pg.t + '】\n' + pg.x).join('\n\n');
+  if (!corpus) return { ok: true, survey: s, n: 0, pages: 0 };
+  const use = list.filter(pg => pg.x);
+  // 3. AI 對題目找答案
+  const res = {};
+  for (let b = 0; b < todo.length; b += 30) {
+    const chunk = todo.slice(b, b + 30);
+    const prompt = `下面是公司 Notion 裡的頁面（會議紀錄、案件進度等，不是正式的問卷答案），以及客戶問卷中還沒有答案的題目。
+請對每一題，找頁面裡能當作參考答案的資訊：
+- 有：src＝頁面編號（#後的數字）；v＝依題目問法寫的參考答案（用題目的語言，數字照原文不可編造，寫出是哪個時間點的資訊）。
+- 找不到或只是沾邊：src=null，v=""。寧可留空也不要猜。
+只回 JSON：{"items":[{"k":"","src":null,"v":""}]}
+==== Notion 頁面 ====
+${corpus.slice(0, 100000)}
+==== 題目 ====
+${chunk.map(i => i.k + '｜' + (i.no || '') + ' ' + i.title + (i.zh ? '（' + i.zh + '）' : '')).join('\n')}`;
+    try { (gemini_([{ text: prompt }]).items || []).forEach(x => { if (x && x.k && x.v) res[x.k] = x; }); } catch (e) { if (!Object.keys(res).length) throw e; }
+  }
+  return withLock_(() => {
+    const cur = load_(p.id); let n = 0;
+    cur.items.forEach(i => {
+      const x = res[i.k]; if (!x || (i.pre && i.pre.v)) return;
+      const pg = x.src != null ? use[Number(x.src)] : null;
+      i.pre = { v: String(x.v), notionId: '', from: '📎 Notion 參考：' + (pg ? pg.t : ''), url: pg ? pg.url : '', old: '', sure: false, wide: true };
+      i.need = true; n++;
+    });
+    cur.wided = now_();
+    return { ok: true, survey: store_(cur), n: n, pages: use.length };
   });
 }
 

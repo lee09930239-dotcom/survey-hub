@@ -14,7 +14,7 @@
 <div class="toast hide" id="toast"></div>
 <script>
 'use strict';
-const WEB_VER = '2026-12-02c';
+const WEB_VER = '2026-12-05a';
 const PAGES = location.href.replace(/[#?].*$/, '').replace(/[^/]*$/, '');
 const Q = new URLSearchParams(location.search), S = Q.get('s'), D = Q.get('d'), T = Q.get('t');
 const $ = s => document.querySelector(s);
@@ -50,8 +50,8 @@ function itemCard(i) {
   const a = A.a[i.k] || {};
   return `<div class="item" id="q_${i.k}"><div><span class="qno">${esc(i.no)}</span><span class="qt">${esc(i.title)}</span>${required(i) ? '<span class="tag need">必須</span>' : (i.need ? '<span class="tag warn">要確認</span>' : '')}</div>
      ${i.zh && i.zh !== i.title ? `<div class="muted">${esc(i.zh)}</div>` : ''}${i.detail ? `<div class="muted">${esc(i.detail)}</div>` : ''}
-     ${i.pre ? `<div class="box pre">${esc(i.pre)}</div>
-       <label class="f">修正点／修改點（なければ空欄／沒有就留空）</label><textarea oninput="setA('${i.k}','change',this.value)">${esc(a.change || '')}</textarea>`
+     ${i.pre ? `<label class="f">回答（そのまま編集可／可直接修改，「／」並列時留下要的那個）</label><textarea class="preedit" rows="${Math.min(8, 2 + Math.ceil(i.pre.length / 40))}" oninput="editPre('${i.k}',this.value)">${esc(a.v || i.pre)}</textarea>
+       ${a.change ? `<label class="f">修正点／修改點</label><textarea oninput="setA('${i.k}','change',this.value)">${esc(a.change)}</textarea>` : ''}`
       : `<div style="margin-top:8px">${inputFor(i)}</div>`}
      <label class="f">備考／備註（任意）</label><input type="text" value="${esc(a.note || '')}" oninput="setA('${i.k}','note',this.value)"></div>`;
 }
@@ -68,7 +68,7 @@ function render() {
    <div>① 確認のみ／只要確認 <b>${pre.length}</b>　② 必須回答／必填 <b class="bad">${need.length}</b></div>
    <div class="muted">日本語・中文どちらでも可／中日文都可以</div>
    <label class="f">記入者／填寫人</label><input type="text" id="by" value="${esc(A.by)}" oninput="A.by=this.value;save()" placeholder="氏名／姓名"></div>`;
-  if (pre.length) h += `<div class="sect s1"><h2>① 回答済み・確認のみ（${pre.length}）</h2><div class="muted">已有答案，請確認。有變動才寫「修改點」，沒有就留空。</div></div>` + group(pre);
+  if (pre.length) h += `<div class="sect s1"><h2>① 回答済み・確認のみ（${pre.length}）</h2><div class="muted">已有答案，請確認。要改就直接在框裡改；有「／」並列兩個答案時，刪掉不要的。沒變就不用動。</div></div>` + group(pre);
   if (need.length) h += `<div class="sect s2"><h2>② 必須回答（${need.length}）</h2><div class="muted">還沒有答案，請每一題都回答。</div></div>` + group(need);
   h += '<div id="done"></div>';
   $('#app').innerHTML = h;
@@ -76,6 +76,7 @@ function render() {
 }
 function bar() { const req = F.items.filter(required), n = req.filter(filled).length; $('#barIn').innerHTML = `<span>必須 <b>${n}</b> / ${req.length}</span><button class="pri" onclick="send()">送信／送出</button>`; }
 function save() { LS.set(KEY, A); }
+function editPre(k, v) { const i = F.items.find(x => x.k === k); setA(k, 'v', i && v.trim() === String(i.pre).trim() ? '' : v); }
 function setA(k, f, v) { A.a[k] = A.a[k] || {}; A.a[k][f] = v; save(); bar(); const el = $('#q_' + k); if (el) el.classList.remove('missing'); }
 async function send() {
   if (!A.by.trim()) { toast('記入者を入力してください／請填寫填寫人'); $('#by').focus(); return; }

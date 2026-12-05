@@ -29,6 +29,8 @@ jobs:
         id: gemini
         continue-on-error: true
         uses: google-github-actions/run-gemini-cli@v0
+        env:
+          GEMINI_CLI_TRUST_WORKSPACE: 'true'   # 雲端無人操作，要信任這個資料夾才會真的改檔
         with:
           gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
           prompt: |
@@ -51,7 +53,7 @@ jobs:
         run: |
           say() { printf '%s\n\n---\n_自動產生（Gemini 改程式流程）· [執行紀錄](%s)_\n' "$1" "$RUN_URL" > /tmp/c.md; gh api "repos/$REPO/issues/$N/comments" -F body=@/tmp/c.md > /dev/null; }
           git checkout -- .github 2>/dev/null || true
-          git clean -fdq .gemini .github 2>/dev/null || true
+          git clean -fdq .gemini .github gemini-artifacts 2>/dev/null || true
           if [ -z "$(git status --porcelain)" ]; then
             say "🤖 Gemini 沒有改任何檔案。${SUMMARY:+ 說明：$SUMMARY}${ERR:+ 錯誤：$ERR}"
             exit 0

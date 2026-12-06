@@ -49,6 +49,9 @@ jobs:
             say "🤖 Gemini 沒有改任何檔案。${SUMMARY:+ 說明：$SUMMARY}${ERR:+ 錯誤：$ERR}"
             exit 0
           fi
+          # 有「拆檔再合併」的 repo：改完 src 後重新產生合併檔
+          if [ -f build.js ] && [ -d src/parts ]; then node build.js || true; fi
+          if [ -f line-bot/build.js ]; then node line-bot/build.js || true; fi
           if node .github/code-check/check.mjs > /tmp/check.txt 2>&1; then ok='✅ 程式檢查通過'; else ok='❌ 程式檢查有問題，見 PR'; fi
           rm -f code-check-report.md
           B="gemini/issue-$N-$GITHUB_RUN_NUMBER"

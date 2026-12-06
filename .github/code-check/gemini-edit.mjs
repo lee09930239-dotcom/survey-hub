@@ -34,6 +34,8 @@ async function ask(prompt) {
 }
 
 const pick = await ask(`你要在一個程式 repo 裡完成以下任務。先只選出需要修改的檔案（最多 3 個；要新增檔案就寫新檔名）。
+這個 repo 的規則（選檔時要遵守，例如有些檔是自動產生的、不能直接改）：
+${rules}
 回 JSON：{"files":["路徑", ...]}
 任務：
 ${task}

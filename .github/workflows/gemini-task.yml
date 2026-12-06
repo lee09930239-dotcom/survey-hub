@@ -41,7 +41,7 @@ jobs:
           REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          SUMMARY="$(cat /tmp/gemini-summary.txt 2>/dev/null)"; ERR="$(cat /tmp/gemini-error.txt 2>/dev/null)"
+          SUMMARY="$(cat /tmp/gemini-summary.txt 2>/dev/null || true)"; ERR="$(cat /tmp/gemini-error.txt 2>/dev/null || true)"
           say() { printf '%s\n\n---\n_自動產生（Gemini 改程式流程）· [執行紀錄](%s)_\n' "$1" "$RUN_URL" > /tmp/c.md; gh api "repos/$REPO/issues/$N/comments" -F body=@/tmp/c.md > /dev/null; }
           git checkout -- .github 2>/dev/null || true
           git clean -fdq .gemini .github gemini-artifacts 2>/dev/null || true

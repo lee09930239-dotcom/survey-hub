@@ -21,36 +21,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          persist-credentials: false   # Gemini 執行時拿不到推送權限
+          persist-credentials: false   # 改程式時沒有推送權限
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
       - name: Gemini 修改
-        id: gemini
-        continue-on-error: true
-        uses: google-github-actions/run-gemini-cli@v0
         env:
-          GEMINI_CLI_TRUST_WORKSPACE: 'true'   # 雲端無人操作，要信任這個資料夾才會真的改檔
-        with:
-          gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
-          prompt: |
-            你在這個 repo 裡工作。先讀 GEMINI.md 的規則並遵守。
-            任務標題：${{ github.event.issue.title }}
-            任務內容：
-            ${{ github.event.issue.body }}
-            補充：
-            ${{ github.event.comment.body }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TASK_TITLE: ${{ github.event.issue.title }}
+          TASK_BODY: ${{ github.event.issue.body }}
+          TASK_COMMENT: ${{ github.event.comment.body }}
+        run: node .github/code-check/gemini-edit.mjs
       - name: 檢查並開 PR
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
           N: ${{ github.event.issue.number }}
           TITLE: ${{ github.event.issue.title }}
-          SUMMARY: ${{ steps.gemini.outputs.summary }}
-          ERR: ${{ steps.gemini.outputs.error }}
           REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
+          SUMMARY="$(cat /tmp/gemini-summary.txt 2>/dev/null)"; ERR="$(cat /tmp/gemini-error.txt 2>/dev/null)"
           say() { printf '%s\n\n---\n_自動產生（Gemini 改程式流程）· [執行紀錄](%s)_\n' "$1" "$RUN_URL" > /tmp/c.md; gh api "repos/$REPO/issues/$N/comments" -F body=@/tmp/c.md > /dev/null; }
           git checkout -- .github 2>/dev/null || true
           git clean -fdq .gemini .github gemini-artifacts 2>/dev/null || true

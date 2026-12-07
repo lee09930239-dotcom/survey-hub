@@ -18,7 +18,7 @@
 <div class="toast hide" id="toast"></div>
 <script>
 'use strict';
-const WEB_VER = '2026-12-07c';
+const WEB_VER = '2026-12-08a';
 const PAGES = location.href.replace(/[#?].*$/, '').replace(/[^/]*$/, '');
 const DEPTS = { safety: '安全衛生', finance: '財務', hr: '人事・勞務', quality: '品質', construction: '施工・實績', general: '公司概要・總務', csr: '倫理・CSR・資安', other: '其他' };
 const TYPES = { number: '數字', yesno: '有／無', date: '日期', text: '文字', doc: '提交文件' };
@@ -303,7 +303,7 @@ function renderSurvey() {
   const shown = L.filter(i => FILTER === 'all' || i.dept === FILTER || (FILTER === 'pre' && i.pre && i.pre.v) || (FILTER === 'blank' && !(i.pre && i.pre.v)) || (FILTER === 'wait' && !i.reply && i.need) || (FILTER === 'rep' && i.reply && !i.notionDone) || (FILTER === 'flag' && i.ai && i.ai.flag));
   const depts = Object.keys(DEPTS).filter(d => by[d]);
   if (jobOn()) nudge();
-  let html = head(CUR.name || '問卷', true) + jobHtml() + (CUR.test ? '<div class="card" style="background:#fff3cd;color:#6b5200;font-weight:600">🧪 測試問卷：按「寫入 Notion」只會顯示會寫什麼，不會真的寫進去</div>' : '') + `<div class="muted">${esc(CUR.customer || '')}${CUR.deadline ? '・截止 ' + esc(CUR.deadline) : ''}</div>
+  let html = head(CUR.name || '問卷', true) + jobHtml() + (CUR.test ? '<div class="card" style="background:#fff3cd;color:#6b5200;font-weight:600;display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap"><span>🧪 測試問卷：按「寫入 Notion」只會顯示會寫什麼，不會真的寫進去</span><button class="sm" onclick="toggleTest()">取消測試模式</button></div>' : '') + `<div class="muted">${esc(CUR.customer || '')}${CUR.deadline ? '・截止 ' + esc(CUR.deadline) : ''}</div>
   <div class="card sum">
    <div>📋 全部 <b>${L.length}</b> 題</div>
    ${CUR.prefilled ? `<div>📚 Notion 已預填 <b class="ok">${nSure}</b> 題（部門只要確認）</div>
@@ -334,7 +334,7 @@ function renderSurvey() {
     html += itemHtml(i);
   });
   html += `<div class="row" style="margin-top:8px"><button onclick="addItem()">＋ 新增一項</button></div>` + fillHtml() +
-   `<div class="card"><details><summary>其他</summary><div class="row"><button onclick="editMeta()">改名稱／期限</button><button onclick="toggleTest()">${CUR.test ? '取消測試模式' : '🧪 設為測試問卷'}</button><button onclick="closeSurvey()">${CUR.closed ? '重新開放收件' : '停止收件（連結失效）'}</button><button onclick="delSurvey()" class="bad">刪除問卷</button></div></details></div>`;
+   `<div class="card"><details><summary>其他</summary><div class="row"><button onclick="editMeta()">改名稱／期限</button>${CUR.test ? '' : '<button onclick="toggleTest()">🧪 設為測試問卷</button>'}<button onclick="closeSurvey()">${CUR.closed ? '重新開放收件' : '停止收件（連結失效）'}</button><button onclick="delSurvey()" class="bad">刪除問卷</button></div></details></div>`;
   $('#app').innerHTML = html;
   renderBar();
 }
@@ -500,8 +500,11 @@ async function exportXlsx() {
 }
 function fillBack(n) {
   const f = CUR.files[n], its = live().filter(i => i.src && i.src.fi === n && answerOf(i));
-  run('製作檔案', async () => {
+  const step = t => { BUSY = t; renderBar(); };
+  toast('開始製作，請稍等（約 10～30 秒）', 3000);
+  run('① 下載原檔', async () => {
     const buf = unb64((await api('getOrig', { fileId: f.fileId })).b64);
+    step('② 填入 ' + its.length + ' 題答案');
     const base = f.name.split('/').pop().replace(/\.[^.]+$/, ''), miss = [];
     if (f.kind === 'xlsx') {
       await LIB.exceljs();
@@ -513,6 +516,7 @@ function fillBack(n) {
         ws.getCell(c.slice(p + 1)).value = num != null ? num : v;
       });
       if (miss.length) { const ws = wb.addWorksheet('未填入的答案'); ws.addRow(['編號', '題目', '答案']); miss.forEach(i => ws.addRow([i.no, i.title, answerOf(i)])); ws.getColumn(2).width = 60; ws.getColumn(3).width = 60; }
+      step('③ 產生檔案');
       dl(base + '_回答.xlsx', new Blob([await wb.xlsx.writeBuffer()]));
     } else {
       await LIB.zip();
@@ -533,6 +537,7 @@ function fillBack(n) {
       const body = doc.getElementsByTagNameNS(W, 'body')[0], sect = [...body.childNodes].reverse().find(n => n.localName === 'sectPr');
       if (miss.length) { const add = t => { const np = doc.createElementNS(W, 'w:p'); np.appendChild(run_(t, 'C62828')); body.insertBefore(np, sect || null); }; add('【找不到位置的答案】'); miss.forEach(i => add((i.no || '') + ' ' + i.title + '：' + answerOf(i))); }
       z.file('word/document.xml', new XMLSerializer().serializeToString(doc));
+      step('③ 產生檔案');
       dl(base + '_回答.docx', await z.generateAsync({ type: 'blob' }));
     }
     toast(`已填入 ${its.length - miss.length} 題` + (miss.length ? `，${miss.length} 題找不到位置（列在檔案最後）` : ''), 5000);

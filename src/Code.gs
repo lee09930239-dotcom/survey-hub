@@ -4,7 +4,7 @@
  *   選填：NOTION_DB（問卷資料庫 ID）、GEMINI_MODEL、DATA_FOLDER（自動建立）
  * 資料：Google Drive「問卷工具資料」資料夾（每份問卷一個 JSON＋客戶原始檔）
  */
-const SERVER_VER = '2026-12-07c';
+const SERVER_VER = '2026-12-08a';
 const DEFAULT_NOTION_DB = '429b79df8eac8166a6f5c0fc4910d680';
 const DEPTS = { safety: '安全衛生', finance: '財務', hr: '人事・勞務', quality: '品質', construction: '施工・實績', general: '公司概要・總務', csr: '倫理・CSR・資安', other: '其他' };
 const DEPT_TO_NOTION = { safety: '安全衛生', finance: '財務', hr: '公司概要', quality: '品質', construction: '實績・分包', general: '公司概要', csr: '倫理・CSR', other: '手續・其他' };
@@ -477,6 +477,14 @@ function fillFromDone_(p) {
   });
 }
 
+// 題目一樣的列已經在 Notion（例如 Notion 預填前就寫過）：找出來改成「更新」，不要再新增一列
+function findSame_(title) {
+  const t = String(title || '').trim().slice(0, 1900); if (!t) return '';
+  try {
+    const r = notion_('databases/' + prop_('NOTION_DB', DEFAULT_NOTION_DB) + '/query', 'post', { page_size: 1, filter: { property: '題目', title: { equals: t } } });
+    return r.results && r.results[0] ? r.results[0].id : '';
+  } catch (e) { return ''; }
+}
 /* ---------- 確認 → 寫入 Notion ---------- */
 function confirm_(p) {
   const s = load_(p.id), keys = p.keys || [], fin = p.finals || {}, done = [], errs = [], log = [];
@@ -490,6 +498,7 @@ function confirm_(p) {
       const props = { '標準答案': { rich_text: rt_(v) }, '狀態': { select: { name: '已填未確認寄出' } }, '提交日': { date: { start: today } } };
       if (s.customer) props['來源客戶'] = { multi_select: [{ name: String(s.customer).slice(0, 90).replace(/,/g, ' ') }] };
       const memo = '[' + today + ' ' + (s.name || '') + '] ' + (i.reply && i.reply.by ? '回覆：' + i.reply.by : '');
+      if (!(i.pre && i.pre.notionId)) { const same = findSame_(i.title); if (same) i.pre = Object.assign({}, i.pre || {}, { notionId: same }); }
       if (i.pre && i.pre.notionId) {
         const page = notion_('pages/' + i.pre.notionId, 'get');
         const oldA = txt_(page.properties['標準答案']), oldM = txt_(page.properties['備註']);
@@ -526,9 +535,9 @@ function preview_(p) {
   s.items.forEach(i => {
     if (keys.indexOf(i.k) < 0) return;
     const v = String(fin[i.k] != null ? fin[i.k] : '').trim();
-    let oldA = '';
-    if (i.pre && i.pre.notionId) { try { oldA = txt_(notion_('pages/' + i.pre.notionId, 'get').properties['標準答案']); } catch (e) { oldA = i.pre.old || ''; } }
-    out.push({ k: i.k, no: i.no, title: i.title, isNew: !(i.pre && i.pre.notionId), oldA: oldA, v: v });
+    let oldA = '', nid = i.pre && i.pre.notionId || findSame_(i.title);
+    if (nid) { try { oldA = txt_(notion_('pages/' + nid, 'get').properties['標準答案']); } catch (e) { oldA = i.pre && i.pre.old || ''; } }
+    out.push({ k: i.k, no: i.no, title: i.title, isNew: !nid, oldA: oldA, v: v });
   });
   return { ok: true, list: out, test: !!s.test };
 }

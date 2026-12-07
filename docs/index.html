@@ -18,7 +18,7 @@
 <div class="toast hide" id="toast"></div>
 <script>
 'use strict';
-const WEB_VER = '2026-12-07b';
+const WEB_VER = '2026-12-07c';
 const PAGES = location.href.replace(/[#?].*$/, '').replace(/[^/]*$/, '');
 const DEPTS = { safety: '安全衛生', finance: '財務', hr: '人事・勞務', quality: '品質', construction: '施工・實績', general: '公司概要・總務', csr: '倫理・CSR・資安', other: '其他' };
 const TYPES = { number: '數字', yesno: '有／無', date: '日期', text: '文字', doc: '提交文件' };
@@ -465,7 +465,7 @@ async function importDone(inp) {
     }
     live().forEach(i => { if (!FINALS['c_' + i.k]) delete FINALS[i.k]; });
     LS.set(dirtyKey(), FINALS);
-    if (last) toast(`已從 ${ok} 個完成版填入 ${last.n}/${last.total} 題，請逐題確認`, 6000);
+    if (last) toast(`已從 ${ok} 個完成版填入 ${last.n}/${last.total} 題` + (last.n ? '，請逐題確認' : `（AI 找到 ${last.got != null ? last.got : '?'} 筆答案但沒對上題目，請截圖給 Claude）`), 8000);
     await openSurvey(CUR.id);
   });
 }

@@ -4,7 +4,7 @@
  *   選填：NOTION_DB（問卷資料庫 ID）、GEMINI_MODEL、DATA_FOLDER（自動建立）
  * 資料：Google Drive「問卷工具資料」資料夾（每份問卷一個 JSON＋客戶原始檔）
  */
-const SERVER_VER = '2026-12-07b';
+const SERVER_VER = '2026-12-07c';
 const DEFAULT_NOTION_DB = '429b79df8eac8166a6f5c0fc4910d680';
 const DEPTS = { safety: '安全衛生', finance: '財務', hr: '人事・勞務', quality: '品質', construction: '施工・實績', general: '公司概要・總務', csr: '倫理・CSR・資安', other: '其他' };
 const DEPT_TO_NOTION = { safety: '安全衛生', finance: '財務', hr: '公司概要', quality: '品質', construction: '實績・分包', general: '公司概要', csr: '倫理・CSR', other: '手續・其他' };
@@ -432,20 +432,26 @@ ${chunk.map(i => JSON.stringify({ k: i.k, 題目: i.title, 說明: i.detail || '
 function fillFromDone_(p) {
   const s = load_(p.id);
   const list = (s.items || []).map(i => ({ k: i.k, no: i.no || '', title: String(i.title || '').slice(0, 200) }));
-  const prompt = `這是同一份問卷的『已填完版本』。請依題號與題目，把每一題的答案找出來，只回 JSON：{"answers":[{"k":"題目的k","v":"答案原文","conf":0到1}]}，找不到的題目不要列。\n\n` + JSON.stringify(list);
+  const prompt = `下面「題目清單」是一份空白問卷的題目（每題有 k、題號 no、題目 title）。後面附的檔案是同一份問卷的『已填完版本』（可能是別的語言版本，例如日文、英文、中文）。
+請依題號與題目意思，在已填完版本裡找出每一題公司填的答案。
+規則：k 必須原封不動照抄清單裡的 k（不是題號），同時也回 no；v 是答案原文（不要翻譯、不要摘要）；conf 是 0～1 的把握度；找不到答案的題目不要列。
+只回 JSON：{"answers":[{"k":"","no":"","v":"","conf":0.9}]}
+題目清單：
+` + JSON.stringify(list) + '\n---- 已填完版本 ----';
   const parts = [{ text: prompt }];
   if (p.b64) parts.push({ inline_data: { mime_type: p.mime || 'application/pdf', data: p.b64 } });
   else parts.push({ text: String(p.text || '').slice(0, 120000) });
   const j = gemini_(parts);
   return withLock_(() => {
     const cur = load_(p.id);
-    const map = {};
-    (j.answers || []).forEach(a => { if (a && a.k) map[a.k] = a;
-    });
+    const arr = Array.isArray(j) ? j : (j.answers || j.items || []), map = {}, byNo = {};
+    const nk = x => String(x == null ? '' : x).replace(/^\s*no\.?\s*/i, '').replace(/[\s.．、。:：()（）]/g, '').toLowerCase();
+    arr.forEach(a => { if (!a || a.v == null || String(a.v).trim() === '') return; if (a.k) map[String(a.k).trim()] = a; if (nk(a.no)) byNo[nk(a.no)] = byNo[nk(a.no)] || a; });
     let n = 0;
     cur.items.forEach(item => {
-      const a = map[item.k];
+      const x = nk(item.no), hit = map[item.k], a = hit || (x ? byNo[x] : null);
       if (a) {
+        const aConf = hit ? (Number(a.conf) || 0) : Math.min(Number(a.conf) || 0, 0.5);   // 只靠題號對上的，標紅字讓人確認
         const oldAi = item.ai;
         const oldV = oldAi && oldAi.v ? String(oldAi.v) : '';
         const newV = String(a.v);
@@ -461,13 +467,13 @@ function fillFromDone_(p) {
             v = '【' + oldName + '】' + oldV + '／' + prefix;
           }
         }
-        const conf = oldAi && oldAi.conf != null ? Math.min(oldAi.conf, a.conf) : a.conf;
+        const conf = oldAi && oldAi.from === 'done' && oldAi.conf != null ? Math.min(oldAi.conf, aConf) : aConf;
         item.ai = { v: v, conf: conf, from: 'done', name: p.name };
         n++;
       }
     });
     store_(cur);
-    return { ok: true, n: n, total: cur.items.length };
+    return { ok: true, n: n, total: cur.items.length, got: arr.length };
   });
 }
 

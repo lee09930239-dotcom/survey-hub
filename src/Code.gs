@@ -4,7 +4,7 @@
  *   選填：NOTION_DB（問卷資料庫 ID）、GEMINI_MODEL、DATA_FOLDER（自動建立）
  * 資料：Google Drive「問卷工具資料」資料夾（每份問卷一個 JSON＋客戶原始檔）
  */
-const SERVER_VER = '2026-12-03j';
+const SERVER_VER = '2026-12-07a';
 const DEFAULT_NOTION_DB = '429b79df8eac8166a6f5c0fc4910d680';
 const DEPTS = { safety: '安全衛生', finance: '財務', hr: '人事・勞務', quality: '品質', construction: '施工・實績', general: '公司概要・總務', csr: '倫理・CSR・資安', other: '其他' };
 const DEPT_TO_NOTION = { safety: '安全衛生', finance: '財務', hr: '公司概要', quality: '品質', construction: '實績・分包', general: '公司概要', csr: '倫理・CSR', other: '手續・其他' };
@@ -18,7 +18,7 @@ function doPost(e) {
     if (pub[p.action]) return out_(pub[p.action](p));
     if (!prop_('ADMIN_KEY') || p.key !== prop_('ADMIN_KEY')) return out_({ ok: false, error: '密碼不對', auth: false });
     const adm = { ping: ping_, list: list_, get: get_, save: save_, del: del_, uploadOrig: uploadOrig_, getOrig: getOrig_,
-      extract: extract_, prefill: prefill_, normalize: normalize_, confirm: confirm_, preview: preview_, undo: undo_, queue: queue_, work: work_, wide: wide_ };
+      extract: extract_, prefill: prefill_, normalize: normalize_, fillFromDone: fillFromDone_, confirm: confirm_, preview: preview_, undo: undo_, queue: queue_, work: work_, wide: wide_ };
     if (!adm[p.action]) return out_({ ok: false, error: '沒有這個功能：' + p.action });
     return out_(adm[p.action](p));
   } catch (err) {
@@ -426,6 +426,31 @@ ${chunk.map(i => JSON.stringify({ k: i.k, 題目: i.title, 說明: i.detail || '
     const cur = load_(p.id); let n = 0;
     cur.items.forEach(i => { const x = res[i.k]; if (x && i.reply) { i.ai = { v: String(x.v || ''), flag: String(x.flag || ''), at: now_() }; n++; } });
     return { ok: true, survey: store_(cur), n: n };
+  });
+}
+
+function fillFromDone_(p) {
+  const s = load_(p.id);
+  const list = (s.items || []).map(i => ({ k: i.k, no: i.no || '', title: String(i.title || '').slice(0, 200) }));
+  const prompt = `這是同一份問卷的『已填完版本』。請依題號與題目，把每一題的答案找出來，只回 JSON：{"answers":[{"k":"題目的k","v":"答案原文","conf":0到1}]}，找不到的題目不要列。\n\n` + JSON.stringify(list);
+  const parts = [{ text: prompt }];
+  if (p.b64) parts.push({ inline_data: { mime_type: p.mime || 'application/pdf', data: p.b64 } });
+  else parts.push({ text: String(p.text || '').slice(0, 120000) });
+  const j = gemini_(parts);
+  return withLock_(() => {
+    const cur = load_(p.id);
+    const map = {};
+    (j.answers || []).forEach(a => { if (a && a.k) map[a.k] = a; });
+    let n = 0;
+    cur.items.forEach(item => {
+      const a = map[item.k];
+      if (a) {
+        item.ai = { v: a.v, conf: a.conf, from: 'done', name: p.name };
+        n++;
+      }
+    });
+    store_(cur);
+    return { ok: true, n: n, total: cur.items.length };
   });
 }
 

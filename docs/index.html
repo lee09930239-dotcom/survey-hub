@@ -319,7 +319,7 @@ function renderSurvey() {
    <button onclick="doNormalize()" ${L.some(i => i.reply) ? '' : 'disabled'}>✨ AI 整理回覆</button>
    <button onclick="doConfirm()">✅ 寫入 Notion（${L.filter(i => FINALS['c_' + i.k]).length}）</button>
    ${CUR.lastWrite && CUR.lastWrite.list && CUR.lastWrite.list.length ? `<button onclick="doUndo()">↩ 復原上次寫入（${CUR.lastWrite.list.length}）</button>` : ''}
-   <label class="btn">📥 匯入完成版<input type="file" hidden accept=".pdf,.docx,.xlsx,.xlsm,.xls" onchange="importDone(this)"></label>
+   <label class="btn">📥 匯入完成版<input type="file" multiple hidden accept=".pdf,.docx,.xlsx,.xlsm,.xls" onchange="importDone(this)"></label>
    <label class="btn">📎 補上傳文件<input type="file" multiple hidden accept=".zip,.pdf,.docx,.xlsx,.xlsm,.xls" onchange="moreFiles(this)"></label>
    <button onclick="exportXlsx()">📊 匯出 Excel</button>
    <button onclick="poll()">🔄</button></div>
@@ -448,20 +448,24 @@ function doUndo() {
   run('復原中', async () => { const j = await api('undo', { id: CUR.id }); CUR = j.survey; toast('已復原 ' + j.n + ' 題' + (j.errors.length ? '；失敗：' + j.errors.join('、') : ''), 5000); });
 }
 async function importDone(inp) {
-  const f = inp.files && inp.files[0]; inp.value = '';
-  if (!f) return;
-  const k = kindOf(f.name);
-  if (!['pdf', 'docx', 'xlsx', 'xls'].includes(k)) { toast('請選擇 .xlsx, .docx 或 .pdf'); return; }
+  const files = [...(inp.files || [])]; inp.value = '';
+  if (!files.length) return;
   await run('匯入完成版中', async () => {
-    const buf = await f.arrayBuffer();
-    const req = { id: CUR.id, name: f.name };
-    if (k === 'pdf') { req.b64 = b64(buf); req.mime = 'application/pdf'; }
-    else if (k === 'docx') { req.text = await docxText(buf); }
-    else { req.text = await xlsxText(buf); }
-    const j = await api('fillFromDone', req);
+    let ok = 0, last = null;
+    for (let n = 0; n < files.length; n++) {
+      const f = files[n], k = kindOf(f.name);
+      BUSY = `匯入完成版 第 ${n + 1}／共 ${files.length} 個檔案`; renderBar();
+      try {
+        if (!['pdf', 'docx', 'xlsx', 'xls'].includes(k)) throw new Error('請選擇 .xlsx, .docx 或 .pdf');
+        const buf = await f.arrayBuffer(), req = { id: CUR.id, name: f.name };
+        if (k === 'pdf') { req.b64 = b64(buf); req.mime = 'application/pdf'; }
+        else req.text = k === 'docx' ? await docxText(buf) : await xlsxText(buf);
+        last = await api('fillFromDone', req); ok++;
+      } catch (e) { toast(f.name + '：' + e.message, 6000); }
+    }
     live().forEach(i => { if (!FINALS['c_' + i.k]) delete FINALS[i.k]; });
     LS.set(dirtyKey(), FINALS);
-    toast(`已從完成版填入 ${j.n}/${j.total} 題，請逐題確認`);
+    if (last) toast(`已從 ${ok} 個完成版填入 ${last.n}/${last.total} 題，請逐題確認`, 6000);
     await openSurvey(CUR.id);
   });
 }

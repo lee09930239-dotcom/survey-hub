@@ -18,7 +18,7 @@
 <div class="toast hide" id="toast"></div>
 <script>
 'use strict';
-const WEB_VER = '2026-12-03j';
+const WEB_VER = '2026-12-07a';
 const PAGES = location.href.replace(/[#?].*$/, '').replace(/[^/]*$/, '');
 const DEPTS = { safety: '安全衛生', finance: '財務', hr: '人事・勞務', quality: '品質', construction: '施工・實績', general: '公司概要・總務', csr: '倫理・CSR・資安', other: '其他' };
 const TYPES = { number: '數字', yesno: '有／無', date: '日期', text: '文字', doc: '提交文件' };
@@ -319,6 +319,7 @@ function renderSurvey() {
    <button onclick="doNormalize()" ${L.some(i => i.reply) ? '' : 'disabled'}>✨ AI 整理回覆</button>
    <button onclick="doConfirm()">✅ 寫入 Notion（${L.filter(i => FINALS['c_' + i.k]).length}）</button>
    ${CUR.lastWrite && CUR.lastWrite.list && CUR.lastWrite.list.length ? `<button onclick="doUndo()">↩ 復原上次寫入（${CUR.lastWrite.list.length}）</button>` : ''}
+   <label class="btn">📥 匯入完成版<input type="file" hidden accept=".pdf,.docx,.xlsx,.xlsm,.xls" onchange="importDone(this)"></label>
    <label class="btn">📎 補上傳文件<input type="file" multiple hidden accept=".zip,.pdf,.docx,.xlsx,.xlsm,.xls" onchange="moreFiles(this)"></label>
    <button onclick="exportXlsx()">📊 匯出 Excel</button>
    <button onclick="poll()">🔄</button></div>
@@ -339,14 +340,16 @@ function renderSurvey() {
 }
 function itemHtml(i) {
   const a = answerOf(i), st = stateOf(i), r = i.reply, p = i.pre;
+  const isDone = i.ai && i.ai.from === 'done';
+  const lowConf = i.ai && i.ai.conf < 0.6;
   return `<div class="item" id="it_${i.k}">
    <div><span class="qno">${esc(i.no)}</span><span class="qt">${esc(i.title)}</span><span class="tag">${TYPES[i.type] || i.type}</span>${i.need && !i.reply ? '<span class="tag need">需要回答</span>' : ''}</div>
    ${i.zh && i.zh !== i.title ? `<div class="muted">${esc(i.zh)}</div>` : ''}${i.detail ? `<div class="muted">${esc(i.detail)}</div>` : ''}
    ${p && p.v ? `<div class="box pre" ${p.wide ? 'style="border-left-color:var(--warn)"' : ''}>${p.wide ? '📎 參考（Notion 其他頁面找到，要確認）' : '📚 預填'}：${esc(p.v)}${p.sure === false && !p.wide ? ' <span class="warn">（資料庫標未定案）</span>' : ''}${p.from ? `<div class="muted">來源：${p.url ? `<a href="${esc(p.url)}" target="_blank">${esc(p.from)}</a>` : esc(p.from)}</div>` : ''}</div>` : ''}
    ${r ? `<div class="box rep">📨 ${esc(r.by || '')} ${md(r.at)}${r.v ? '<br>回答：' + esc(r.v) : ''}${r.change ? '<br>修改點：' + esc(r.change) : ''}${r.note ? '<br>備註：' + esc(r.note) : ''}</div>` : ''}
    ${i.ai && i.ai.flag ? `<div class="warn" style="margin-top:6px">⚠ ${esc(i.ai.flag)}</div>` : ''}
-   <label class="f">最終答案${i.ai ? '（AI 整理後，可直接改）' : ''}</label>
-   <textarea rows="2" oninput="setFinal('${i.k}',this.value)">${esc(a)}</textarea>
+   <label class="f">${isDone ? '<span class="tag">完成版</span> ' : ''}最終答案${i.ai ? '（AI 整理後，可直接改）' : ''}</label>
+   <textarea rows="2" style="${lowConf ? 'color:var(--bad)' : ''}" oninput="setFinal('${i.k}',this.value)">${esc(a)}</textarea>
    <div class="row" style="justify-content:space-between;margin-top:6px">
     <label style="display:flex;gap:6px;align-items:center;min-height:40px"><input type="checkbox" ${FINALS['c_' + i.k] ? 'checked' : ''} onchange="setChk('${i.k}',this.checked)">確認</label>
     <span class="muted">${st === 'done' ? '<span class="ok">✓ 已寫入 Notion ' + md(i.notionDone) + '</span>' : st === 'wait' ? (i.need ? '等部門回覆' : '') : ''}</span>
@@ -443,6 +446,24 @@ function doUndo() {
   const L = CUR.lastWrite.list;
   if (!confirm(`把上次寫入的 ${L.length} 題改回原狀？\n・更新的 ${L.filter(x => !x.created).length} 題：改回舊答案\n・新增的 ${L.filter(x => x.created).length} 題：移到 Notion 垃圾桶`)) return;
   run('復原中', async () => { const j = await api('undo', { id: CUR.id }); CUR = j.survey; toast('已復原 ' + j.n + ' 題' + (j.errors.length ? '；失敗：' + j.errors.join('、') : ''), 5000); });
+}
+async function importDone(inp) {
+  const f = inp.files && inp.files[0]; inp.value = '';
+  if (!f) return;
+  const k = kindOf(f.name);
+  if (!['pdf', 'docx', 'xlsx', 'xls'].includes(k)) { toast('請選擇 .xlsx, .docx 或 .pdf'); return; }
+  await run('匯入完成版中', async () => {
+    const buf = await f.arrayBuffer();
+    const req = { id: CUR.id, name: f.name };
+    if (k === 'pdf') { req.b64 = b64(buf); req.mime = 'application/pdf'; }
+    else if (k === 'docx') { req.text = await docxText(buf); }
+    else { req.text = await xlsxText(buf); }
+    const j = await api('fillFromDone', req);
+    live().forEach(i => { if (!FINALS['c_' + i.k]) delete FINALS[i.k]; });
+    LS.set(dirtyKey(), FINALS);
+    toast(`已從完成版填入 ${j.n}/${j.total} 題，請逐題確認`);
+    await openSurvey(CUR.id);
+  });
 }
 async function moreFiles(inp) {
   NEWFILES = []; await addFiles([...inp.files]); inp.value = '';

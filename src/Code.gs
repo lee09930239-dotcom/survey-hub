@@ -4,7 +4,7 @@
  *   選填：NOTION_DB（問卷資料庫 ID）、GEMINI_MODEL、DATA_FOLDER（自動建立）
  * 資料：Google Drive「問卷工具資料」資料夾（每份問卷一個 JSON＋客戶原始檔）
  */
-const SERVER_VER = '2026-12-07a';
+const SERVER_VER = '2026-12-07b';
 const DEFAULT_NOTION_DB = '429b79df8eac8166a6f5c0fc4910d680';
 const DEPTS = { safety: '安全衛生', finance: '財務', hr: '人事・勞務', quality: '品質', construction: '施工・實績', general: '公司概要・總務', csr: '倫理・CSR・資安', other: '其他' };
 const DEPT_TO_NOTION = { safety: '安全衛生', finance: '財務', hr: '公司概要', quality: '品質', construction: '實績・分包', general: '公司概要', csr: '倫理・CSR', other: '手續・其他' };
@@ -440,12 +440,29 @@ function fillFromDone_(p) {
   return withLock_(() => {
     const cur = load_(p.id);
     const map = {};
-    (j.answers || []).forEach(a => { if (a && a.k) map[a.k] = a; });
+    (j.answers || []).forEach(a => { if (a && a.k) map[a.k] = a;
+    });
     let n = 0;
     cur.items.forEach(item => {
       const a = map[item.k];
       if (a) {
-        item.ai = { v: a.v, conf: a.conf, from: 'done', name: p.name };
+        const oldAi = item.ai;
+        const oldV = oldAi && oldAi.v ? String(oldAi.v) : '';
+        const newV = String(a.v);
+        let v = newV;
+        if (oldAi && oldAi.from === 'done' && oldV && oldV !== newV) {
+          const prefix = '【' + p.name + '】' + newV;
+          if (oldV.includes('【' + p.name + '】')) {
+            v = oldV;
+          } else if (oldV.includes('／')) {
+            v = oldV + '／' + prefix;
+          } else {
+            const oldName = oldAi.name || '舊檔';
+            v = '【' + oldName + '】' + oldV + '／' + prefix;
+          }
+        }
+        const conf = oldAi && oldAi.conf != null ? Math.min(oldAi.conf, a.conf) : a.conf;
+        item.ai = { v: v, conf: conf, from: 'done', name: p.name };
         n++;
       }
     });

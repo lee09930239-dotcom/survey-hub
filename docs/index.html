@@ -18,7 +18,7 @@
 <div class="toast hide" id="toast"></div>
 <script>
 'use strict';
-const WEB_VER = '2026-12-08a';
+const WEB_VER = '2026-12-18a';
 const PAGES = location.href.replace(/[#?].*$/, '').replace(/[^/]*$/, '');
 const DEPTS = { safety: '安全衛生', finance: '財務', hr: '人事・勞務', quality: '品質', construction: '施工・實績', general: '公司概要・總務', csr: '倫理・CSR・資安', other: '其他' };
 const TYPES = { number: '數字', yesno: '有／無', date: '日期', text: '文字', doc: '提交文件' };
@@ -42,9 +42,11 @@ const LIB = {
 function b64(buf) { const u = new Uint8Array(buf); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); }
 function unb64(s) { const b = atob(s), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u.buffer; }
 
+let GAS_MEMO = '';
 async function gasUrl() {
   if (CFG.gas) return CFG.gas;
-  try { const c = await fetch(PAGES + 'config.json?t=' + Date.now(), { cache: 'no-store' }).then(r => r.json()); if (c.gas) return c.gas; } catch (e) {}
+  if (GAS_MEMO) return GAS_MEMO;   // 每次呼叫都重讀 config.json 很慢，記起來
+  try { const c = await fetch(PAGES + 'config.json?t=' + Date.now(), { cache: 'no-store' }).then(r => r.json()); if (c.gas) { GAS_MEMO = c.gas; return c.gas; } } catch (e) {}
   return '';
 }
 async function api(action, data) {
@@ -103,17 +105,25 @@ async function renderHome() {
    <input type="url" id="cg" value="${esc(CFG.gas)}" placeholder="空白＝用內建網址">
    <div class="row" style="margin-top:8px"><button onclick="CFG.gas=$('#cg').value.trim();LS.set('sh_cfg',CFG);toast('已儲存');renderHome()">儲存</button></div></details></details></div>`;
   try {
+    // 先秀上次的清單（立刻有畫面），再讀最新的
+    try { const old = LS.get('sh_list_cache', null); if (old && old.length) { drawList(old); const h = document.querySelector('.card.sum'); if (h) h.insertAdjacentHTML('afterend', '<div id="stale" class="muted" style="margin:-6px 4px 8px">先顯示上次的清單，更新中…</div>'); } } catch (e) {}
     const j = await api('list');
     const L = j.list;
-    $('#hl').outerHTML = `<div class="card sum">
+    LS.set('sh_list_cache', L.map(x => ({ id: x.id, name: x.name, customer: x.customer, deadline: x.deadline, test: x.test, total: x.total, replied: x.replied, confirmed: x.confirmed, job: x.job ? { state: x.job.state, done: x.job.done, total: x.job.total } : null })));
+    const st = $('#stale'); if (st) st.remove();
+    drawList(L);
+    $('.ver').textContent = verText();
+  } catch (e) { $('#hl').innerHTML = '<span class="bad">' + esc(e.message) + '</span>'; }
+}
+function drawList(L) {
+  const hl = $('#hl') || $('#listBox'); if (!hl) return;
+  hl.outerHTML = '<div id="hl">' + `<div class="card sum">
       <div>📋 問卷 <b>${L.length}</b> 份</div>
       <div>部門回覆 <b>${L.reduce((a, s) => a + s.replied, 0)}</b> 題，已寫入 Notion <b>${L.reduce((a, s) => a + s.confirmed, 0)}</b> 題</div></div>` +
       (L.map(s => `<a class="card" style="display:block;text-decoration:none;color:inherit" href="#s/${s.id}">
         <div class="top"><b>${s.test ? '🧪 ' : ''}${esc(s.name || '（未命名）')}</b><span class="muted">${esc(s.customer || '')}${s.deadline ? '・截止 ' + esc(s.deadline) : ''}<button class="sm bad" style="margin-left:8px;min-height:36px" onclick="event.preventDefault();event.stopPropagation();delFromList('${s.id}',this)">🗑 刪除</button></span></div>
         <div class="muted">${s.job && s.job.state !== 'done' ? `🤖 AI 讀取中 ${s.job.done}/${s.job.total} 段・` : ''}題目 ${s.total}・回覆 ${s.replied}・寫入 Notion ${s.confirmed}</div>
-        <div class="bar"><i style="width:${s.total ? Math.round(s.replied / s.total * 100) : 0}%"></i></div></a>`).join('') || '<div class="card muted">還沒有問卷，按「＋ 新問卷」開始</div>');
-    $('.ver').textContent = verText();
-  } catch (e) { $('#hl').innerHTML = '<span class="bad">' + esc(e.message) + '</span>'; }
+        <div class="bar"><i style="width:${s.total ? Math.round(s.replied / s.total * 100) : 0}%"></i></div></a>`).join('') || '<div class="card muted">還沒有問卷，按「＋ 新問卷」開始</div>') + '</div>';
 }
 function delFromList(id, btn) {
   const name = btn.closest('.card').querySelector('b').textContent;

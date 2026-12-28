@@ -1,3 +1,7 @@
+> **⚠ 2026-12-28 起停用，改用 AI 照規則做。資料沒有刪，預定保留到 2027-02-04 再決定要不要刪。需要的人請聯絡營業部。**
+>
+> 恢復方法：還原停用的那個 commit（`git revert`），或把網頁檔換回停用前的版本 `1217b47`（docs/index.html、docs/f.html）。`src/Code.gs` 的 `STOPPED` 也要改回 `false`，約 5 分鐘後生效。
+
 # survey-hub 問卷工具
 
 客戶寄來的資格審查／調查問卷（PDF・Word・Excel，可整包 zip）丟進後台 → AI 列出每一項並分到部門 → 用 Notion「問卷資料庫」預填 → 各部門用連結填寫（免登入）→ AI 整理回覆 → 負責人確認後寫回 Notion → 填回客戶的 Excel／Word。
